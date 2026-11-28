@@ -30,7 +30,8 @@ WORK = g.WORK
 RAWD = WORK / "masks_raw"
 PICK = WORK / "masks_pick"   # raw SAM masks reduced to the eel component, no closing / hull
 ALPHA = WORK / "alpha"
-GAIN = 1.6                  # contrast on the solved alpha -> ~2-3 px soft edge (closed-form band alone is ~6 px)
+GAIN = 1.8                  # contrast on the solved alpha -> ~2-3 px soft edge (closed-form band alone is ~6 px)
+GF_R = 3                    # edge-preserving polish of the solved alpha (guided filter, eps 1e-4); 0 = off
 R = 6                      # trimap band half-width, px
 K = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * R + 1, 2 * R + 1))
 
@@ -70,7 +71,10 @@ def matte_frame(i):
         print(f"frame {i}: closed-form failed ({e}); guided filter r=4 eps=1e-4", flush=True)
         a = cv2.ximgproc.guidedFilter(np.ascontiguousarray(g.luma(img)), tri.astype(np.float32), 4, 1e-4)
         a = np.where(fg > 0, 1.0, np.where(bg > 0, 0.0, a))
-    a = np.clip((np.clip(a, 0, 1) - 0.5) * GAIN + 0.5, 0, 1)
+    a = np.clip(a, 0, 1).astype(np.float32)
+    if GF_R:   # removes the stair-steps of the solved alpha; changes alpha only at the contour
+        a = np.clip(cv2.ximgproc.guidedFilter(np.ascontiguousarray(g.luma(img)), a, GF_R, 1e-4), 0, 1)
+    a = np.clip((a - 0.5) * GAIN + 0.5, 0, 1)
     out[y0:y1, x0:x1] = np.rint(a * 255).astype(np.uint8)
     return out
 
@@ -79,9 +83,9 @@ def _job(i):
     return i, matte_frame(i)
 
 
-def _init(pick, gain):
-    global PICK, GAIN
-    PICK, GAIN = Path(pick), gain
+def _init(pick, gain, gf):
+    global PICK, GAIN, GF_R
+    PICK, GAIN, GF_R = Path(pick), gain, gf
     cv2.setNumThreads(1)
 
 
@@ -102,7 +106,7 @@ def edge_stats(n):
 
 
 def main():
-    global RAWD, ALPHA, PICK, GAIN
+    global RAWD, ALPHA, PICK, GAIN, GF_R
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", type=int, nargs="*", default=None, help="re-matte just these frames")
     ap.add_argument("--procs", type=int, default=4)
@@ -110,8 +114,9 @@ def main():
     ap.add_argument("--alpha", default="alpha", help="output alpha folder inside the workspace")
     ap.add_argument("--stats", default="alpha_stats.json")
     ap.add_argument("--gain", type=float, default=GAIN)
+    ap.add_argument("--gf", type=int, default=GF_R)
     a = ap.parse_args()
-    RAWD, ALPHA, GAIN = WORK / a.raw, WORK / a.alpha, a.gain
+    RAWD, ALPHA, GAIN, GF_R = WORK / a.raw, WORK / a.alpha, a.gain, a.gf
     PICK = WORK / f"pick_{a.alpha}"
     ALPHA.mkdir(exist_ok=True)
     n = len(list(RAWD.glob("*.png")))
@@ -126,7 +131,7 @@ def main():
         prev = m
     todo = a.only if a.only else list(range(n))
     t0 = time.time()
-    with mp.get_context("spawn").Pool(a.procs, initializer=_init, initargs=(str(PICK), GAIN)) as pool:
+    with mp.get_context("spawn").Pool(a.procs, initializer=_init, initargs=(str(PICK), GAIN, GF_R)) as pool:
         for k, (i, al) in enumerate(pool.imap_unordered(_job, todo, chunksize=2)):
             cv2.imwrite(str(ALPHA / f"{i:05d}.png"), al)
             if k % 60 == 0:
