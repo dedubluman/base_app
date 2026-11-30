@@ -67,3 +67,128 @@ def apply_global(rgb, params, star_a, art_a, gain_strength=1.0):
     B = gain_basis((h, w), star_a, art_a)
     lg = sum(ci * bi for ci, bi in zip(c, B)) * gain_strength
     return out * np.clip(np.exp(lg), 0.35, 2.0)[..., None]
+
+
+# ------------------------------------------------------------- regional looks
+def _lab(rgb):
+    return cv2.cvtColor(np.clip(rgb, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB)
+
+
+def _rgb(lab):
+    return np.clip(cv2.cvtColor(lab.astype(np.float32), cv2.COLOR_LAB2RGB), 0, 1)
+
+
+def local_contrast(L, sigmas, amounts, limit=14.0):
+    """Multi-scale clarity on Lab L (0..100) with a soft limiter so strong
+    edges cannot overshoot into halos."""
+    out = L.copy()
+    for s, a in zip(sigmas, amounts):
+        d = L - cv2.GaussianBlur(L, (0, 0), s)
+        out += a * limit * np.tanh(d / limit)
+    return out
+
+
+def grade_starfish(g_rgb, alpha, p, mu=None, cm=None):
+    """g_rgb: globally graded frame. Rotates the starfish hue to a rich natural
+    pink (keeps its luma texture + hue micro-variation) with controlled chroma."""
+    m = alpha > 0.5
+    if m.sum() < 20:
+        return g_rgb
+    lab = _lab(g_rgb)
+    a, b, L = lab[..., 1] - 0, lab[..., 2] - 0, lab[..., 0]
+    a, b = a - 0.0, b - 0.0   # OpenCV float Lab: a,b already centred on 0
+    ang = np.arctan2(b, a); C = np.hypot(a, b)
+    mu = np.arctan2(b[m].mean(), a[m].mean()) if mu is None else mu
+    target = np.deg2rad(p["star_hue_deg"])
+    d = np.angle(np.exp(1j * (ang - mu)))                    # per-pixel deviation
+    new_ang = target + p["star_hue_keep"] * d
+    cm = max(float(np.median(C[m])), 1.0) if cm is None else cm
+    new_C = p["star_chroma"] * np.clip(C / cm, 0.55, 1.5) ** p["star_chroma_var"]
+    Lm, Ls = float(L[m].mean()), float(L[m].std()) + 1e-3
+    new_L = (L - Lm) * p["star_contrast"] + p["star_L"]
+    new_L = local_contrast(new_L, (2.0,), (p["star_clarity"],), limit=10)
+    out = lab.copy()
+    out[..., 0] = new_L
+    out[..., 1] = new_C * np.cos(new_ang)
+    out[..., 2] = new_C * np.sin(new_ang)
+    return _rgb(out)
+
+
+def grade_artifact(g_rgb, alpha, p, w, Lm=None):
+    """Gradient-map the artifact to bronze/ochre/stone-gold and add clarity.
+    w = frame width (px) so blur radii scale with resolution."""
+    m = alpha > 0.5
+    if m.sum() < 50:
+        return g_rgb
+    lab = _lab(g_rgb)
+    L = lab[..., 0]
+    Lm = float(np.median(L[m])) if Lm is None else Lm
+    s = w / 1080.0
+    # normalise artifact luma around its own median -> consistent look as light changes
+    L = cv2.GaussianBlur(L, (0, 0), 0.8 * s)            # keep sensor noise out of the clarity boost
+    Ln = (L - Lm) * p["art_contrast"] + p["art_L"]
+    Ln = local_contrast(Ln, (3 * s, 10 * s, 28 * s), p["art_clarity"], limit=16)
+    Ln = np.clip(Ln, 2, 98)
+    # tritone: shadow bronze-brown -> mid ochre -> highlight pale gold (Lab ab)
+    t = np.clip((Ln - 15) / 70.0, 0, 1)
+    sh, mi, hi = (np.array(p["art_ab_shadow"]), np.array(p["art_ab_mid"]), np.array(p["art_ab_high"]))
+    t3 = t[..., None]
+    ab = np.where(t3 < 0.5, sh + (mi - sh) * (t3 / 0.5), mi + (hi - mi) * ((t3 - 0.5) / 0.5))
+    ab = ab * np.clip(Ln / 30.0, 0, 1)[..., None] ** 0.8   # fade chroma in deep shadow (no gamut speckle)
+    keep = p["art_src_chroma_keep"]
+    ab = ab * (1 - keep) + lab[..., 1:3] * keep
+    out = np.dstack([Ln, ab[..., 0], ab[..., 1]])
+    return _rgb(out)
+
+
+def global_clarity(rgb, exclude_alpha, amount, w):
+    """Higher micro-contrast on rock/seabed texture; soft-limited, luma only."""
+    lab = _lab(rgb)
+    L = lab[..., 0]
+    s = w / 1080.0
+    L2 = local_contrast(L, (1.6 * s, 6 * s), (amount, amount * 0.7), limit=12)
+    lab[..., 0] = L + (L2 - L) * (1 - exclude_alpha)
+    return _rgb(lab)
+
+
+PARAMS = {
+    # starfish: Lab hue ~ pink-magenta, matched to the reference starfish then nudged richer
+    "star_hue_deg": 6.0, "star_hue_keep": 0.5, "star_chroma": 50.0, "star_chroma_var": 0.5,
+    "star_contrast": 1.0, "star_L": 52.0, "star_clarity": 0.5,
+    # artifact: bronze / ochre / stone-gold
+    "art_contrast": 1.55, "art_L": 43.0, "art_clarity": (0.7, 0.8, 0.6),
+    "art_ab_shadow": (3.0, 10.0), "art_ab_mid": (9.0, 30.0), "art_ab_high": (8.0, 46.0),
+    "art_src_chroma_keep": 0.0,
+    "clarity": 0.35,
+}
+
+
+def region_stats(rgb, star_a, art_a):
+    """Per-frame measurements that normalise the regional looks (smoothed over time by the renderer)."""
+    lab = _lab(rgb)
+    out = {"art_Lm": np.nan, "star_mu": np.nan, "star_cm": np.nan}
+    m = art_a > 0.5
+    if m.sum() > 50:
+        out["art_Lm"] = float(np.median(lab[..., 0][m]))
+    m = star_a > 0.5
+    if m.sum() > 20:
+        a, b = lab[..., 1][m], lab[..., 2][m]
+        out["star_mu"] = float(np.arctan2(b.mean(), a.mean()))
+        out["star_cm"] = float(np.median(np.hypot(a, b)))
+    return out
+
+
+def render_frame(rgb, params, star_a, art_a, P, st=None):
+    """rgb float 0..1 source frame; star_a/art_a already-feathered 0..1 mattes."""
+    h, w = rgb.shape[:2]
+    st = st or {}
+    g = apply_global(rgb, params, star_a, art_a)
+    g = global_clarity(g, np.clip(star_a + art_a, 0, 1), P["clarity"], w)
+    out = g
+    if star_a.max() > 0:
+        gs = grade_starfish(rgb, star_a, P, st.get("star_mu"), st.get("star_cm"))   # regional looks start from
+        out = out * (1 - star_a[..., None]) + gs * star_a[..., None]                # SOURCE pixels: the bg-fitted
+    if art_a.max() > 0:                                                              # polynomial is invalid for them
+        ga = grade_artifact(rgb, art_a, P, w, st.get("art_Lm"))
+        out = out * (1 - art_a[..., None]) + ga * art_a[..., None]
+    return np.clip(out, 0, 1)
