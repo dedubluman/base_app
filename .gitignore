@@ -15,3 +15,6 @@ output/
 masks/
 .cache/
 *.log
+
+# scratch for the cinematic-grade pipeline (decoded frames, previews, logs): ~2.5 GB, never commit
+work/

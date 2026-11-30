@@ -46,3 +46,11 @@ python cine_render.py --model work/grade_model --out output/NAME.mp4
 * **Skin**: luma-keyed (everything except near-black), recoloured toward the reference's skin line
   (chroma as a function of luma); chroma comes from the line, luma keeps the texture.
   There is deliberately no separate mask for the diving mask / snorkel.
+
+## Verification helpers
+
+Run from the repo root (they need `work/frames_u8.npy` and a fitted `work/grade_model`):
+
+* `python scripts/cine/artifact_metric.py work/grade_model` - magenta / green-hue pixel fraction inside the body
+* `python scripts/cine/collapse_metric.py work/grade_model` - hue flips and collapsed highlights on bright warm pixels
+* `python scripts/cine/preview_frames.py work/grade_model out.jpg 56,150,270 2 0.3` - before/after sheet through the production code path
