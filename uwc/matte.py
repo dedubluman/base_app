@@ -6,7 +6,7 @@ from .grade import guided
 _K = lambda k: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
 
 
-def soft_alpha(mask, guide_gray, r=3, eps=2e-4, band=5, snap=1.6):
+def soft_alpha(mask, guide_gray, r=3, eps=2e-4, band=3, snap=2.0):
     """Binary SAM mask -> alpha whose edge follows the image edge (guided filter) but is confined to a
     narrow band around the SAM boundary: outside the band the SAM decision is kept exactly."""
     m = mask.astype(np.float32)

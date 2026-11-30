@@ -69,3 +69,31 @@ def dither(rgb, rng, amp=1.0 / 255.0):
     """TPDF dither at 1 LSB (8-bit) so smooth navy gradients do not band after quantisation."""
     n = (rng.random(rgb.shape, dtype=np.float32) - rng.random(rgb.shape, dtype=np.float32)) * amp
     return rgb + n
+
+
+def deblock(rgb, r=10, eps=0.0125 ** 2):
+    """Pre-grade clean-up of the H.264 source: a luma-guided filter flattens regions whose variation is below
+    ~3 code values (macroblock steps, 8-bit quantisation) and leaves real texture and edges alone. Without it
+    the steep tone curve of the grade magnifies the block pattern in smooth water."""
+    L = luma(rgb).astype(np.float32)
+    out = np.empty_like(rgb)
+    for c in range(3):
+        out[..., c] = guided(L, rgb[..., c].astype(np.float32), r, eps)
+    return out
+
+
+def clarity_layers(rgb, layers, r=40, eps=0.15 ** 2):
+    """Mask-aware local contrast. Each layer (alpha, amount) is smoothed ONLY from its own pixels (normalised
+    convolution), so bright skin never leaks into the water's local average and vice versa -- that leak is
+    what draws halos around a subject when a plain local-contrast filter is used."""
+    L = luma(rgb).astype(np.float32)
+    total = np.zeros_like(L)
+    for a, k in layers:
+        if not np.any(np.asarray(k) > 0):
+            continue
+        a = a.astype(np.float32)
+        num = guided(L, L * a, r, eps)
+        den = guided(L, a, r, eps)
+        base = num / np.maximum(den, 2e-2)
+        total += k * (L - base) * a
+    return rgb + total[..., None]

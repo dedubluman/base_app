@@ -19,7 +19,7 @@ from uwc.samtool import *
 from uwc.seg_detect import load_det
 from uwc.flow import flow, warp_back, iou
 
-RAW = WORK / "masks_raw"
+RAW = WORK / ("masks_filled" if (WORK / "masks_filled").exists() else "masks_raw")
 FIN = WORK / "masks_final"
 PRIO = ["stick", "watch", "mask", "snorkel", "hair", "shorts"]          # skin is the remainder
 PARTS_CLIPPED = {"hair", "shorts", "watch", "mask"}
@@ -55,6 +55,11 @@ def main():
     for c in ["skin"] + PRIO:
         (FIN / c).mkdir(parents=True, exist_ok=True)
     dets = {t: det(t) for t in range(a.n)}
+    rep = json.loads((WORK / "seg_report.json").read_text())
+    def hair_unreliable(t):
+        """SAM's hair track is trusted only where forward and backward passes agree."""
+        d = rep.get("hair", {}).get(str(t))
+        return d is None or d["area"] < 3000 or d["iou_fb"] < 0.85
     imgs = {}
     def img(t):
         if t not in imgs:
@@ -82,11 +87,50 @@ def main():
         out = {}
         for n in PRIO:
             m = parts[n]
+            if n == "snorkel" and m.any():
+                # the tube is ~14 px wide: anything thicker is the tracker bleeding onto the face/neck
+                dt = cv2.distanceTransform(m.astype(np.uint8), cv2.DIST_L2, 5)
+                core = (dt > 15).astype(np.uint8)
+                m = m & ~(cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))) > 0)
             if n in PARTS_CLIPPED:
                 m = m & near
             m = clean(m, 25) & ~taken if n != "stick" else m
             out[n] = m
             taken |= m
+        # dark-head recovery: where SAM missed hair / the black dive mask, very dark pixels around the head are
+        # not skin (skin is never that dark once the water cast is removed). Only when skin is clearly brighter
+        # than gear (not in the backlit silhouette frames, where SAM's own part masks are used).
+        L = cv2.GaussianBlur(cv2.cvtColor(img(t), cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0, (0, 0), 1.0)
+        skin0 = body & ~taken
+        rec = z
+        if skin0.sum() > 4000 and float(np.median(L[skin0])) >= 0.28 and hair_unreliable(t):
+            head = cv2.dilate((out["snorkel"] | out["hair"] | out["mask"]).astype(np.uint8),
+                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (181, 181))) > 0
+            region = head & body & ~(taken & ~out["hair"])            # undecided pixels + current hair
+            vals = L[region]
+            if vals.size > 3000:
+                from skimage.filters import threshold_otsu
+                th = float(threshold_otsu(vals))
+                lo_, hi_ = float(vals[vals < th].mean()), float(vals[vals >= th].mean())
+                # hair/skin must be clearly separable: otherwise (flat-lit head) keep SAM's own mask only
+                if hi_ - lo_ > 0.12 and hi_ >= 0.26:
+                    cand = clean((L < min(th, 0.40)) & region & ~out["hair"], 150)
+                    # keep only dark regions connected to what SAM already identified as head gear
+                    seed_ = cv2.dilate((out["hair"] | out["mask"] | out["snorkel"]).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+                    n2, lab2, _, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8))
+                    keep2 = np.zeros(n2, bool)
+                    keep2[np.unique(lab2[cand & seed_])] = True; keep2[0] = False
+                    rec = keep2[lab2] | out["hair"]
+                    rec = cv2.morphologyEx(rec.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))) > 0
+                    inv = (~rec).astype(np.uint8)
+                    n_, lab_, st_, _ = cv2.connectedComponentsWithStats(inv)
+                    for k_ in range(1, n_):          # fill enclosed holes (sun glint on the crown)
+                        if st_[k_, 4] < 900 and st_[k_, 0] > 0 and st_[k_, 1] > 0:
+                            rec[lab_ == k_] = True
+                    rec = rec & (body | rec) & ~(taken & ~out["hair"])
+                    taken |= rec & ~taken
+                    out["hair"] = out["hair"] | rec
+                    rec = rec & ~parts["hair"]
         # the body mask covers hair/mask/shorts etc. (they lie on the diver); skin is what no part claims.
         # Thin slivers between parts and the body edge are absorbed into the parts (dilate by 2 px) so
         # no skin-graded halo is left around gear.
@@ -97,7 +141,7 @@ def main():
         for n, m in out.items():
             cv2.imwrite(str(FIN / n / f"{t:05d}.png"), m.astype(np.uint8) * 255)
         stats[t] = {n: int(m.sum()) for n, m in out.items()}
-        stats[t]["body"] = int(body.sum()); stats[t]["votes"] = len(votes)
+        stats[t]["body"] = int(body.sum()); stats[t]["votes"] = len(votes); stats[t]["recovered_dark"] = int(rec.sum())
         vis[t] = dets.get(t) is not None
     # visibility: the diver is visible on frame t if any detection exists within +-2 frames
     conf = np.zeros(a.n, np.float32)

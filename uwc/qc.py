@@ -13,6 +13,7 @@ from uwc.samtool import FRAMES, WORK
 from uwc.flow import flow, warp_back, iou
 
 RAW = WORK / "masks_raw"
+FIN = WORK / "masks_final"
 OBJS = ["person", "hair", "snorkel", "shorts", "watch", "mask", "stick"]
 COL = {"person": (0, 255, 255), "hair": (255, 255, 0), "snorkel": (0, 0, 255), "shorts": (0, 255, 0),
        "watch": (255, 255, 255), "mask": (255, 0, 255), "stick": (0, 128, 255)}
@@ -64,16 +65,16 @@ def video_metrics(video):
     for t, fr in enumerate(decode(video)):
         h, w = fr.shape[:2]
         def mk(name):
-            p = RAW / name / f"{t:05d}.png"
+            p = FIN / name / f"{t:05d}.png"
             m = cv2.imread(str(p), 0) if p.exists() else None
             return None if m is None else cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST) > 127
-        person = mk("person"); gear = np.zeros((h, w), bool)
+        skin = mk("skin"); gear = np.zeros((h, w), bool)
         for n in ("hair", "snorkel", "shorts", "watch", "mask", "stick"):
             m = mk(n)
             if m is not None:
                 gear |= m
-        skin = None if person is None else cv2.erode((person & ~cv2.dilate(gear.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
-        water = None if person is None else ~cv2.dilate((person | gear).astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+        skin = None if skin is None else cv2.erode(skin.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        water = None if skin is None else ~cv2.dilate((mk("skin") | gear).astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
         hsv = cv2.cvtColor(fr, cv2.COLOR_BGR2HSV).astype(np.float32)
         lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB).astype(np.float32)
         def stats(m):
