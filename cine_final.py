@@ -16,6 +16,7 @@ Output: masks/dive_cine/final/<cls>/<frame>.png  (uint8 alpha), cls in
 """
 from __future__ import annotations
 
+import functools
 import sys
 from pathlib import Path
 
@@ -36,6 +37,7 @@ def _gray_half(i: int) -> np.ndarray:
     return cv2.resize(g, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
 
 
+@functools.lru_cache(maxsize=32)
 def flow_to(src: int, dst: int) -> np.ndarray:
     """Dense flow, full-res, such that dst(x) ~ src(x + flow(x)) is NOT what we want:
     we want to sample frame `src` masks into frame `dst`, so compute the flow FROM dst
@@ -61,18 +63,42 @@ def read_soft(root: str, cls: str, f: int):
     return None if m is None else m.astype(np.float32) / 255.0
 
 
+_KEYS: dict = {}
+MAX_DIST = {"body": 6, "shorts": 14, "stick": 6, "fins": 10}   # max frames to a usable SAM keyframe
+DISAGREE: dict = {}
+
+
+def keys_of(cls: str) -> list[int]:
+    if cls not in _KEYS:
+        _KEYS[cls] = sorted(int(p.stem) for p in (MROOT / "fused" / cls).glob("*.png"))
+    return _KEYS[cls]
+
+
 def raw_soft(cls: str, t: int, n: int = 433):
-    """Soft SAM mask of class cls on frame t (keyframe copy, or flow interpolation)."""
-    m = read_soft("fused", cls, t)
-    if m is not None:
-        return m
-    parts = []
-    for nb in (t - 1, t + 1):
-        if 0 <= nb < n:
-            s = read_soft("fused", cls, nb)
-            if s is not None:
-                parts.append(warp(s, flow_to(nb, t)))
-    return np.mean(parts, 0) if parts else None
+    """Soft SAM mask of class cls on frame t: the keyframe itself, or the distance-weighted
+    blend of the flow-warped left and right SAM keyframes (each used only if within
+    MAX_DIST frames). Their IoU is recorded in DISAGREE[(cls, t)]."""
+    ks = keys_of(cls)
+    if t in ks:
+        return read_soft("fused", cls, t)
+    left = max((k for k in ks if k < t), default=None)
+    right = min((k for k in ks if k > t), default=None)
+    if left is not None and t - left > MAX_DIST[cls]:
+        left = None
+    if right is not None and right - t > MAX_DIST[cls]:
+        right = None
+    wl = wr = None
+    if left is not None:
+        wl = warp(read_soft("fused", cls, left), flow_to(left, t))
+    if right is not None:
+        wr = warp(read_soft("fused", cls, right), flow_to(right, t))
+    if wl is not None and wr is not None:
+        w = (t - left) / (right - left)
+        a, b = wl > 0.5, wr > 0.5
+        u = (a | b).sum()
+        DISAGREE[(cls, t)] = float((a & b).sum() / u) if u else 1.0
+        return (1 - w) * wl + w * wr
+    return wl if wl is not None else wr
 
 
 def finalize_frame(t: int, n: int = 433):
@@ -85,6 +111,14 @@ def finalize_frame(t: int, n: int = 433):
     snapped = {}
     for name, m in (("body", body_total), ("shorts", shorts), ("stick", stick), ("fins", fins)):
         b = m > 0.5
+        if name == "stick" and b.any():
+            # the interactive decode can leak onto the dark snorkel tube: keep the piece
+            # that reaches the bottom of the frame (the stick), drop the rest
+            n_, lbl, st, _ = cv2.connectedComponentsWithStats(b.astype(np.uint8), connectivity=8)
+            if n_ > 2:
+                bottom = [i for i in range(1, n_) if st[i, 1] + st[i, 3] >= H - 3]
+                keep = max(bottom or range(1, n_), key=lambda i: st[i, 4])
+                b = lbl == keep
         snapped[name] = snap_diver_alpha(b, x) if b.any() else z
     # exclusive partition, priority stick > shorts > fins; body keeps the rest
     stick_a = snapped["stick"]
@@ -96,6 +130,7 @@ def finalize_frame(t: int, n: int = 433):
 
 def run(frames=None, n: int = 433, log=print):
     frames = range(n) if frames is None else frames
+    import json
     for t in frames:
         a = finalize_frame(t, n)
         for c, m in a.items():
@@ -104,6 +139,8 @@ def run(frames=None, n: int = 433, log=print):
             cv2.imwrite(str(p), (np.clip(m, 0, 1) * 255 + 0.5).astype(np.uint8))
         if t % 50 == 0:
             log("finalised", t)
+    (MROOT / "interp_disagree.json").write_text(json.dumps(
+        {f"{c}:{t}": v for (c, t), v in DISAGREE.items()}))
 
 
 def smooth(frames=None, n: int = 433, wt=(0.25, 0.5, 0.25), log=print):

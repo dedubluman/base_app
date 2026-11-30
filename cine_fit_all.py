@@ -33,7 +33,7 @@ def erode(m, r):
 
 def pair_data(k: str):
     o, r, f = load_pair(k)
-    x = o.astype(np.float32) / 255
+    x = G.chroma_clean(o.astype(np.float32) / 255)
     ref = r.astype(np.float32) / 255
     al = finalize_frame(PAIR_FRAME[k])
     return x, ref, al
@@ -49,8 +49,10 @@ def class_pixels(x, al, key):
 
 
 def de_mean(a, b):
-    a = cv2.resize(a, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-    b = cv2.resize(b, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    """CIEDE2000 map at half size after a 3 px blur (sub-pixel registration noise and
+    JPEG grain in the caustic stripes would otherwise dominate)."""
+    a = cv2.resize(cv2.GaussianBlur(a, (0, 0), 3), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    b = cv2.resize(cv2.GaussianBlur(b, (0, 0), 3), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
     return deltaE_ciede2000(rgb2lab(np.clip(a, 0, 1)), rgb2lab(np.clip(b, 0, 1)))
 
 
@@ -61,7 +63,13 @@ def glow_exclusion(shape):
     return m
 
 
-def fit_model(train: list[str], data, lam=0.05, log=print) -> G.Grade:
+# tracked, luma-keyed warm highlight window above/behind the head (environment only)
+GLOW = dict(strength=0.40, sx=0.30, sy=0.20, lo=0.40, hi=0.70, rgb=[1.0, 0.84, 0.60])
+SKIN_MODE = "skinline"
+SKIN_SRC = "base"          # "base": skin luma from the base-graded pixel; "orig": from the source
+
+
+def fit_model(train: list[str], data, lam=0.05, log=print) -> G.Grade:  # noqa: C901
     pairs = []
     for k in train:
         x, ref, _ = data[k]
@@ -78,9 +86,38 @@ def fit_model(train: list[str], data, lam=0.05, log=print) -> G.Grade:
         for c, m in regions.items():
             if m.sum() > 200:
                 pools[c][0].append(yb[m]); pools[c][1].append(rb[m])
-    for c, (xs, ys) in pools.items():
-        if xs:
+    per_pair = {c: ([], []) for c in CLASSES}
+    for k in train:
+        x, ref, al = data[k]
+        y0 = gr.global_look(x)
+        gain = gr._gain[x.shape[:2]]
+        regions = class_pixels(x, al, gr.skin_key(x))
+        yb, rb = cv2.GaussianBlur(y0, (0, 0), 2), cv2.GaussianBlur(ref, (0, 0), 2)
+        xb = cv2.GaussianBlur(x, (0, 0), 2)
+        for c, m in regions.items():
+            if m.sum() > 200:
+                if c == "skin" and SKIN_MODE == "skinline" and SKIN_SRC == "orig":   # source -> reference / gain
+                    per_pair[c][0].append(xb[m]); per_pair[c][1].append(rb[m] / gain[m])
+                else:
+                    per_pair[c][0].append(yb[m]); per_pair[c][1].append(rb[m])
+    for c, (xs, ys) in per_pair.items():
+        if not xs:
+            continue
+        if c == "skin" and SKIN_MODE == "skinline":
+            gr.corr[c] = G.fit_skinline(xs, ys, src=SKIN_SRC)
+        elif c == "skin" and SKIN_MODE == "tone":
+            gr.corr[c] = G.fit_tone(xs, ys, shrink=0.0, chroma=True)
+        elif c == "dark":
+            # near-black things (mask, snorkel, hair, watch): neutralise, do not touch luma
+            # (a luma curve here pulls dim skin valleys to black and draws dark lines)
+            ident = np.linspace(0, 1, 11, dtype=np.float32)
+            gr.corr[c] = G.ToneCorr(ident, ident.copy(), 0.0, 0.60)
+        else:
             gr.corr[c] = G.fit_affine(np.concatenate(xs), np.concatenate(ys), lam)
+    gr.glow = dict(GLOW)
+    # SAM 3.1 finds the fins only intermittently (dark fins are missed on many frames), so a
+    # fin-only correction would pop on and off: fins keep the global look instead.
+    gr.corr.pop("fins", None)
     return gr
 
 
@@ -97,6 +134,15 @@ def evaluate(gr: G.Grade, k: str, data, tag: str, log=print):
         if ms.sum() > 50:
             s += f" {c} {d0[ms].mean():.1f}->{d1[ms].mean():.1f}"
     log(s)
+    # class statistics (registration-free): mean-colour dE and luma contrast ratio vs reference
+    t = "      class stats  [mean-colour dE | luma std ratio mine/ref]:"
+    for c, m in regions.items():
+        if m.sum() > 200:
+            lm = lambda im: rgb2lab(np.clip(im[m].mean(0, keepdims=True), 0, 1).reshape(1, 1, 3))
+            dm = float(deltaE_ciede2000(lm(y), lm(ref))[0, 0])
+            sr = float((y[m] @ G.LUMA).std() / max((ref[m] @ G.LUMA).std(), 1e-4))
+            t += f" {c} {dm:.1f}|{sr:.2f}"
+    log(t)
 
 
 def main():
@@ -104,7 +150,10 @@ def main():
     ap.add_argument("--pairs", default="A,B")
     ap.add_argument("--save", default="")
     ap.add_argument("--lam", type=float, default=0.05)
+    ap.add_argument("--skin", default="skinline", choices=["tone", "affine", "skinline"])
     a = ap.parse_args()
+    global SKIN_MODE
+    SKIN_MODE = a.skin
     ks = a.pairs.split(",")
     data = {k: pair_data(k) for k in ks}
     if len(ks) == 2:
@@ -117,7 +166,12 @@ def main():
     for k in ks:
         evaluate(gr, k, data, "in-sample")
     for c, v in gr.corr.items():
-        print(c, "A=", np.round(v.A, 2).tolist(), "t=", np.round(v.t, 3).tolist())
+        if isinstance(v, G.ClassCorr):
+            print(c, "affine t=", np.round(v.t, 3).tolist())
+        elif isinstance(v, G.SkinLine):
+            print(c, "skin line luma", np.round(v.lb, 2).tolist(), "Cb", np.round(v.cb, 3).tolist(), "Cr", np.round(v.cr, 3).tolist())
+        else:
+            print(c, "tone knots", np.round(v.ly[1:-1], 3).tolist(), "hue deg", round(float(np.degrees(v.hue)), 2), "sat", round(v.sat, 3))
     if a.save:
         gr.save(Path(a.save))
         print("saved", a.save)

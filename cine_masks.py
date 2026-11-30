@@ -158,17 +158,17 @@ def _iou(a, b):
     return float((a & b).sum() / u) if u else 1.0
 
 
-def _fix_click(err: np.ndarray):
-    """Point at the deepest pixel of the largest blob of an error region."""
+def _fix_clicks(err: np.ndarray, k: int = 2, min_area: int = 40):
+    """Up to k points, each at the deepest pixel of one of the largest blobs of an
+    error region (false negatives -> positive clicks, false positives -> negative)."""
     n, lbl, st, _ = cv2.connectedComponentsWithStats(err.astype(np.uint8), connectivity=8)
-    if n <= 1:
-        return None
-    i = 1 + int(np.argmax(st[1:, 4]))
-    if st[i, 4] < 40:
-        return None
-    d = cv2.distanceTransform((lbl == i).astype(np.uint8), cv2.DIST_L2, 5)
-    y, x = np.unravel_index(int(np.argmax(d)), d.shape)
-    return float(x), float(y)
+    order = [i for i in np.argsort(-st[1:, 4]) + 1 if st[i, 4] >= min_area][:k]
+    out = []
+    for i in order:
+        d = cv2.distanceTransform((lbl == i).astype(np.uint8), cv2.DIST_L2, 5)
+        y, x = np.unravel_index(int(np.argmax(d)), d.shape)
+        out.append((float(x), float(y)))
+    return out
 
 
 def exclusive_targets(f: int):
@@ -194,7 +194,7 @@ def exclusive_targets(f: int):
     return t, clicks
 
 
-def seed_session(pred, sid, local_idx, f, W, H, rounds=2):
+def seed_session(pred, sid, local_idx, f, W, H, rounds=6):
     """Seed every class on frame f of an open session. Returns the decoded masks
     (after corrective-click refinement toward the detector masks), the targets and
     the per-class IoU achieved."""
@@ -205,19 +205,19 @@ def seed_session(pred, sid, local_idx, f, W, H, rounds=2):
     for cls, m in targets.items():
         if m.sum() < 30:
             continue
-        n_pos = 6 if m.sum() > 4000 else 3
-        pts, lab = prompts_from_mask(m, n_pos=n_pos, n_neg=n_pos)
+        n_pos = 14 if m.sum() > 20000 else 8 if m.sum() > 4000 else 3
+        pts, lab = prompts_from_mask(m, n_pos=n_pos, n_neg=max(4, n_pos // 2))
         pos = [(x * W, y * H) for (x, y), l in zip(pts, lab) if l == 1]
         neg = [(x * W, y * H) for (x, y), l in zip(pts, lab) if l == 0]
         d = add_clicks(pred, sid, local_idx, OBJ[cls], pos, neg, W, H)
         for _ in range(rounds):          # corrective clicks toward the detector mask
-            if d is None or _iou(d, m) > 0.93:
+            if d is None or _iou(d, m) > 0.96:
                 break
-            cp, cn = _fix_click(m & ~d), _fix_click(d & ~m)
-            if cp is None and cn is None:
+            cp, cn = _fix_clicks(m & ~d), _fix_clicks(d & ~m)
+            if not cp and not cn:
                 break
-            d = add_clicks(pred, sid, local_idx, OBJ[cls], [cp] if cp else [], [cn] if cn else [],
-                           W, H, clear_old=False) or d
+            nd = add_clicks(pred, sid, local_idx, OBJ[cls], cp, cn, W, H, clear_old=False)
+            d = nd if nd is not None else d
         dec[cls] = d
         iou[cls] = None if d is None else round(_iou(d, m), 3)
     for cls, (pos, neg) in clicks.items():
@@ -283,6 +283,64 @@ def cmd_decode(a):
             + f" ({time.time() - t0:.0f}s)")
 
 
+# --------------------------------------------------------------- keyframes
+def save_cand(f: int, cls: str, text: str, r: dict):
+    probs = list(r.get("out_probs", [])) or [None] * len(r["out_binary_masks"])
+    info = []
+    for k, (mm, p) in enumerate(zip(r["out_binary_masks"], probs)):
+        m = np.asarray(mm) > 0
+        if m.sum() < 30:
+            continue
+        tag = f"{text.replace(' ', '_')}_{k}"
+        write_mask(MROOT / "cand" / f"{f:05d}" / cls / f"{tag}.png", m)
+        ys, xs = np.nonzero(m)
+        info.append({"text": text, "k": k, "tag": tag, "prob": None if p is None else float(p),
+                     "area": int(m.sum()), "bbox": [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())]})
+    (MROOT / "cand" / f"{f:05d}").mkdir(parents=True, exist_ok=True)
+    (MROOT / "cand" / f"{f:05d}" / f"{cls}.json").write_text(json.dumps(info))
+    return info
+
+
+def cmd_keyframes(a):
+    """SAM 3.1 detector keyframes: person + shorts (+ flipper on --fins frames) from text
+    prompts, and the stick decoded by SAM 3.1's interactive head from colour clicks."""
+    pred = build()
+    ensure_frames()
+    frames = [int(x) for x in a.frames.split(",")]
+    fins_at = {int(x) for x in a.fins.split(",")} if a.fins else set()
+    H, W = frame_rgb(0).shape[:2]
+    for f in frames:
+        cdir = MROOT / "cand" / f"{f:05d}"
+        have = (cdir / "body.json").exists() and (cdir / "shorts.json").exists()
+        need_fins = f in fins_at and not (cdir / "fins.json").exists()
+        need_stick = not (MROOT / "stick" / f"{f:05d}.png").exists()
+        if have and not need_fins and not need_stick and not a.force:
+            continue
+        t0 = time.time()
+        d = link_session_dir("cine_kf", [f])
+        sid = pred.handle_request({"type": "start_session", "resource_path": str(d)})["session_id"]
+
+        def detect(text):
+            return pred.handle_request({"type": "add_prompt", "session_id": sid, "frame_index": 0, "text": text,
+                                        "output_prob_thresh": PROB_THRESH})["outputs"]
+        r = detect("person")
+        if not have or a.force:
+            save_cand(f, "body", "person", r)
+            save_cand(f, "shorts", "shorts", detect("shorts"))
+        if need_fins:
+            save_cand(f, "fins", "flipper", detect("flipper"))
+        if need_stick:
+            body = pick_anchor(f, "body")
+            st = None
+            if body is not None and body.sum() > 1500:
+                pos_neg = click_seeds(f, {"body": body}).get("stick")
+                if pos_neg:
+                    st = add_clicks(pred, sid, 0, OBJ["stick"], pos_neg[0], pos_neg[1], W, H)
+            write_mask(MROOT / "stick" / f"{f:05d}.png", st if st is not None else np.zeros((H, W), bool))
+        pred.handle_request({"type": "close_session", "session_id": sid})
+        log(f"keyframe {f} done in {time.time() - t0:.0f}s")
+
+
 # ------------------------------------------------------------------- track
 STEP = 2          # SAM tracks every STEP-th frame; odd frames are flow-interpolated later
 
@@ -345,10 +403,12 @@ def main():
     pa = sub.add_parser("anchors"); pa.add_argument("--frames", required=True); pa.add_argument("--force", action="store_true")
     pa.add_argument("--texts", default="", help='e.g. "stick=pole|selfie stick;gear=snorkel"')
     pd = sub.add_parser("decode"); pd.add_argument("--frames", required=True)
+    pk = sub.add_parser("keyframes"); pk.add_argument("--frames", required=True); pk.add_argument("--fins", default="")
+    pk.add_argument("--force", action="store_true")
     pt = sub.add_parser("track"); pt.add_argument("--pairs", default="")
     pt.add_argument("--force", action="store_true")
     a = ap.parse_args()
-    {"anchors": cmd_anchors, "track": cmd_track, "decode": cmd_decode}[a.cmd](a)
+    {"anchors": cmd_anchors, "track": cmd_track, "decode": cmd_decode, "keyframes": cmd_keyframes}[a.cmd](a)
 
 
 if __name__ == "__main__":
