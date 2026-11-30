@@ -34,20 +34,68 @@ def main():
     diag = {}
     for n in OBJS:
         (RAW / n).mkdir(parents=True, exist_ok=True)
+    img_cache = {}
+    def img_of(t):
+        if t not in img_cache:
+            if len(img_cache) > 40:
+                img_cache.clear()
+            img_cache[t] = cv2.imread(str(FRAMES / f"{t:05d}.png"))
+        return img_cache[t]
+
+    def densify(frames, arrs, lo, hi):
+        """{obj: {t: bool mask}} for every t in lo..hi; frames SAM did not track (stride>1) are
+        interpolated from the two neighbouring tracked masks with DIS optical flow."""
+        out = {}
+        flows = {}
+        for n, st in arrs.items():
+            have = {t: st[k] for k, t in enumerate(frames)}
+            full = dict(have)
+            for t in range(lo, hi + 1):
+                if t in have:
+                    continue
+                prev = [k for k in have if k < t]; nxt = [k for k in have if k > t]
+                if not prev or not nxt:
+                    full[t] = have[min(have, key=lambda k: abs(k - t))]; continue
+                t0, t1 = max(prev), min(nxt)
+                ws = []
+                for tt in (t0, t1):
+                    if (t, tt) not in flows:
+                        flows[(t, tt)] = flow(img_of(t), img_of(tt))
+                    ws.append(warp_back(have[tt].astype(np.float32), flows[(t, tt)]))
+                w0 = (t1 - t) / (t1 - t0)
+                full[t] = (w0 * ws[0] + (1 - w0) * ws[1]) > 0.5
+            out[n] = full
+        return out
+
     for lo, hi in zip(anchors[:-1], anchors[1:]):
         fp, bp = TRK / f"{lo:05d}_{hi:05d}_f.npz", TRK / f"{lo:05d}_{hi:05d}_b.npz"
-        frames, F = load_track(fp) if fp.exists() else (list(range(lo, hi + 1)), {})
-        _, B = load_track(bp) if bp.exists() else (frames, {})
+        Ff, F0 = load_track(fp) if fp.exists() else ([], {})
+        Bf, B0 = load_track(bp) if bp.exists() else ([], {})
+        # SAM yields no output for the frame a pass is seeded on: use the curated anchor mask there
+        for arrs, fr, seed in ((F0, Ff, lo), (B0, Bf, hi)):
+            for n, st in arrs.items():
+                cm = read_cur(seed, n)
+                if cm is not None and seed in fr:
+                    st[fr.index(seed)] = cm
+        # the tracker's first output after a seed is unreliable (warm-up): drop it, flow-interpolate instead
+        def drop(frames, arrs, k):
+            if len(frames) <= 3:
+                return frames, arrs
+            keep = [i for i in range(len(frames)) if i != k % len(frames)]
+            return [frames[i] for i in keep], {n: st[keep] for n, st in arrs.items()}
+        Ff, F0 = drop(Ff, F0, 1) if F0 else (Ff, F0)
+        Bf, B0 = drop(Bf, B0, -2) if B0 else (Bf, B0)
+        F = densify(Ff, F0, lo, hi); B = densify(Bf, B0, lo, hi)
         for n in OBJS:
-            f_, b_ = F.get(n), B.get(n)
-            for i, t in enumerate(frames):
+            for t in range(lo, hi + 1):
                 w = (t - lo) / max(1, hi - lo)
-                if f_ is not None and b_ is not None:
-                    m = ((1 - w) * f_[i] + w * b_[i]) > 0.5
-                    agree = iou(f_[i], b_[i])
-                    ar = float(f_[i].sum() / max(1, b_[i].sum()))
-                elif f_ is not None or b_ is not None:
-                    m = (f_ if f_ is not None else b_)[i]; agree, ar = -1.0, 1.0   # single-source
+                fm = F.get(n, {}).get(t); bm = B.get(n, {}).get(t)
+                if fm is not None and bm is not None:
+                    m = ((1 - w) * fm + w * bm) > 0.5
+                    agree = iou(fm, bm)
+                    ar = float(fm.sum() / max(1, bm.sum()))
+                elif fm is not None or bm is not None:
+                    m = fm if fm is not None else bm; agree, ar = -1.0, 1.0   # single-source
                 else:
                     continue
                 cm = read_cur(t, n)
@@ -55,27 +103,7 @@ def main():
                     m = cm                                     # curated anchor mask wins on its own frame
                 cv2.imwrite(str(RAW / n / f"{t:05d}.png"), m.astype(np.uint8) * 255)
                 diag.setdefault(n, {})[t] = {"area": int(m.sum()), "iou_fb": round(agree, 3), "area_ratio_fb": round(ar, 3)}
-    # frames SAM did not track (stride > 1): flow-interpolate from the two neighbouring tracked masks
     n_fr = max(max(d) for d in diag.values()) + 1
-    for t in range(n_fr):
-        miss = [n for n in OBJS if n in diag and t not in diag[n]]
-        if not miss:
-            continue
-        img = cv2.imread(str(FRAMES / f"{t:05d}.png"))
-        fls = {}
-        for n in miss:
-            t0 = max(k for k in diag[n] if k < t); t1 = min(k for k in diag[n] if k > t)
-            ws = []
-            for tt in (t0, t1):
-                if tt not in fls:
-                    fls[tt] = flow(img, cv2.imread(str(FRAMES / f"{tt:05d}.png")))
-                m = cv2.imread(str(RAW / n / f"{tt:05d}.png"), 0)
-                ws.append(warp_back((m > 127).astype(np.float32), fls[tt]))
-            wgt0 = (t1 - t) / (t1 - t0)
-            m = (wgt0 * ws[0] + (1 - wgt0) * ws[1]) > 0.5
-            cv2.imwrite(str(RAW / n / f"{t:05d}.png"), m.astype(np.uint8) * 255)
-            diag[n][t] = {"area": int(m.sum()), "iou_fb": -2.0, "area_ratio_fb": 1.0,
-                          "interp_iou": round(iou(ws[0] > 0.5, ws[1] > 0.5), 3)}
     # flow-consistency of consecutive fused masks (person + stick are the large, reliable ones)
     prev_img = None
     for t in range(n_fr):

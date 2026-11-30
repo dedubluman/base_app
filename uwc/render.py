@@ -19,7 +19,7 @@ from uwc.grade import look_weights, blend_luts, clarity, dither, luma, LOOKS
 from uwc.matte import soft_alpha, temporal_stabilise
 from uwc.flow import flow, warp_back, fb_consistency
 
-RAW = WORK / "masks_raw"
+FIN = WORK / "masks_final"
 SRC = "/root/.claude/uploads/d6437d5a-f7b6-5791-88da-bad48d6cea22/daf252ec-player_export.mov"
 N_FRAMES = 304
 FPS = "30000/1001"
@@ -35,7 +35,7 @@ CFG = {
 
 
 def read_mask(obj, t):
-    p = RAW / obj / f"{t:05d}.png"
+    p = FIN / obj / f"{t:05d}.png"
     m = cv2.imread(str(p), 0) if p.exists() else None
     return None if m is None else m > 127
 
@@ -51,13 +51,14 @@ class Renderer:
     def alphas(self, t, img_bgr):
         h, w = img_bgr.shape[:2]
         z = np.zeros((h, w), bool)
-        person = read_mask("person", t); person = z if person is None else person
+        skin_m = read_mask("skin", t); skin_m = z if skin_m is None else skin_m
         hair = read_mask("hair", t); hair = z if hair is None else hair
         gear = z.copy()
         for n in GEAR:
             m = read_mask(n, t)
             if m is not None:
                 gear |= m
+        person = skin_m | hair | gear
         c = float(self.conf.get(str(t), 1.0))
         g = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
         a_gear = soft_alpha(gear, g)

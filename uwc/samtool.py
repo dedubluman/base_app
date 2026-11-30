@@ -18,7 +18,7 @@ def ensure_jpgs(q=2):
     for p in sorted(FRAMES.glob("*.png")):
         cv2.imwrite(str(JPG / (p.stem + ".jpg")), cv2.imread(str(p)), [cv2.IMWRITE_JPEG_QUALITY, 97])
 
-def build_predictor(max_objects=12, threads=0):
+def build_predictor(max_objects=12, threads=0, tracker_mode=False):
     import torch
     from shades.config import Masking
     from shades.masking import _build_predictor
@@ -30,6 +30,19 @@ def build_predictor(max_objects=12, threads=0):
         o.update(refined_obj_id_to_mask or {})
         return o
     pred.model._build_sam2_output = _build_sam2_output
+    if tracker_mode:
+        # The video predictor ships with detector-centric suppression (hotstart_delay=15, unmatched objects removed,
+        # overlap/boundary suppression). Point-seeded gear (hair, mask, snorkel, stick...) is never matched by the
+        # "person" detector, so those defaults silently hid it. Tracker-only behaviour: never drop a tracked object.
+        m = pred.model
+        m.hotstart_delay = 0
+        m.hotstart_unmatch_thresh = 0
+        m.hotstart_dup_thresh = 0
+        m.suppress_unmatched_only_within_hotstart = True
+        m.min_trk_keep_alive = -10 ** 6
+        m.suppress_overlapping_based_on_recent_occlusion_threshold = 0.0
+        m.suppress_det_close_to_boundary = False
+        m.masklet_confirmation_enable = False
     return pred
 
 def make_chunk_dir(name, frame_ids):

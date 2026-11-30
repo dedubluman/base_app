@@ -33,17 +33,25 @@ def dl(m, k):
     return cv2.dilate(m.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) > 0
 
 
+FIN = WORK / "masks_final"
+
+
+def fin(f, n):
+    p = FIN / n / f"{f:05d}.png"
+    return (cv2.imread(str(p), 0) > 127) if p.exists() else None
+
+
 def class_masks(f, shape):
+    """Class masks of a pair frame from the final (validated) SAM 3.1 masks."""
     z = np.zeros(shape, bool)
-    person = cur(f, "person"); person = z if person is None else person
+    skin = fin(f, "skin"); skin = z if skin is None else skin
+    hair = fin(f, "hair"); hair = z if hair is None else hair
     gear = z.copy()
     for n in GEAR:
-        m = cur(f, n)
+        m = fin(f, n)
         if m is not None:
             gear |= m
-    hair = cur(f, "hair"); hair = z if hair is None else hair
-    skin = person & ~dl(gear, 5) & ~dl(hair, 5)
-    water = ~dl(person | gear | hair, 21)
+    water = ~dl(skin | hair | gear, 21)
     return {"skin": er(skin, 9), "gear": er(gear, 3), "hair": er(hair, 5), "water": water}
 
 

@@ -122,7 +122,7 @@ def main():
     a = ap.parse_args()
     ensure_jpgs()
     TRK.mkdir(parents=True, exist_ok=True)
-    pred = build_predictor()
+    pred = build_predictor(tracker_mode=True)
     anchors = sorted(a.anchors)
     pairs = list(zip(anchors[:-1], anchors[1:]))
 
