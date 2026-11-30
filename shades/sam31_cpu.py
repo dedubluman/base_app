@@ -55,29 +55,64 @@ _FILE_RULES: dict[str, list[tuple[str, str]]] = {
 }
 
 
+# fp32 mode. CPUs without native bf16 (no AVX512-BF16 / AMX) emulate bf16
+# matmuls ~5x slower than fp32, so there the port drops autocast and every
+# explicit bf16 / fp16 cast and runs the same weights in fp32 instead. Costs
+# about 2x the activation memory; chunk sizes should shrink accordingly.
+_FP32_RULES: list[tuple[str, str]] = [
+    (r'torch\.autocast\(device_type="(?:cuda|cpu)", dtype=torch\.bfloat16\)',
+     'torch.autocast(device_type="cpu", enabled=False)'),
+    (r"torch\.bfloat16", "torch.float32"),
+    (r"torch\.float16", "torch.float32"),
+    (r"\.half\(\)", ".float()"),
+]
+
+
+def cpu_has_native_bf16() -> bool:
+    try:
+        flags = Path("/proc/cpuinfo").read_text()
+    except OSError:
+        return True  # unknown platform: keep the original behaviour
+    return "avx512_bf16" in flags or "amx_bf16" in flags
+
+
+def use_fp32(force: bool | None = None) -> bool:
+    """fp32 when asked (SAM_CPU_DTYPE=float32) or when bf16 would be emulated."""
+    import os
+
+    if force is not None:
+        return force
+    env = os.environ.get("SAM_CPU_DTYPE", "").lower()
+    if env in ("float32", "fp32"):
+        return True
+    if env in ("bfloat16", "bf16"):
+        return False
+    return not cpu_has_native_bf16()
+
+
 def _source_root(upstream_pkg_dir: Path) -> Path:
     if not (upstream_pkg_dir / "model_builder.py").exists():
         raise FileNotFoundError(f"Not a sam3 package dir: {upstream_pkg_dir}")
     return upstream_pkg_dir
 
 
-def _fingerprint(pkg_dir: Path) -> str:
+def _fingerprint(pkg_dir: Path, fp32: bool = False) -> str:
     h = hashlib.sha1()
-    h.update(repr((_RULES, _FILE_RULES)).encode())
+    h.update(repr((_RULES, _FILE_RULES, fp32 and _FP32_RULES)).encode())
     for p in sorted(pkg_dir.rglob("*.py")):
         h.update(p.relative_to(pkg_dir).as_posix().encode())
         h.update(str(p.stat().st_mtime_ns).encode())
     return h.hexdigest()[:12]
 
 
-def build_cpu_port(upstream_pkg_dir: Path, cache_dir: Path) -> Path:
+def build_cpu_port(upstream_pkg_dir: Path, cache_dir: Path, fp32: bool = False) -> Path:
     """Copy ``upstream_pkg_dir`` (the inner ``sam3`` package) to
     ``cache_dir/<hash>/sam3`` with the CPU rewrites applied.
 
     Returns the directory to put on ``sys.path``.
     """
     src = _source_root(upstream_pkg_dir)
-    root = cache_dir / f"sam3_cpu_{_fingerprint(src)}"
+    root = cache_dir / f"sam3_cpu_{_fingerprint(src, fp32)}"
     dst = root / "sam3"
     if (root / ".done").exists():
         return root
@@ -89,7 +124,10 @@ def build_cpu_port(upstream_pkg_dir: Path, cache_dir: Path) -> Path:
         text = py.read_text()
         new = text
         rel = py.relative_to(dst).as_posix()
-        for pat, rep in _RULES + _FILE_RULES.get(rel, []):
+        rules = _RULES + _FILE_RULES.get(rel, [])
+        if fp32:  # last: it rewrites the bf16 casts the rules above introduce
+            rules = rules + _FP32_RULES
+        for pat, rep in rules:
             new = re.sub(pat, rep, new)
         if new != text:
             py.write_text(new)
@@ -135,7 +173,7 @@ def import_sam3(repo_sam3_dir: Path, cache_dir: Path, force_cpu: bool | None = N
     if "sam3" in sys.modules:
         raise RuntimeError("sam3 already imported; call import_sam3() first")
     if force_cpu:
-        root = build_cpu_port(repo_sam3_dir / "sam3", cache_dir)
+        root = build_cpu_port(repo_sam3_dir / "sam3", cache_dir, use_fp32())
         sys.path.insert(0, str(root))
     else:
         sys.path.insert(0, str(repo_sam3_dir))
