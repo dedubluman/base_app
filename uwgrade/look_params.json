@@ -1,0 +1,60 @@
+{
+ "base": {
+  "pedestal": 0.68397,
+  "exp_norm": 0.75,
+  "target_med": 0.49818,
+  "exposure": 1.0,
+  "gamma_r": 1.7624,
+  "gamma_g": 2.03137,
+  "gamma_b": 2.49064,
+  "black_g": 0.07962,
+  "black_b": 0.0006,
+  "white_g": 0.87574,
+  "white_b": 0.8855,
+  "contrast": 0.95312,
+  "pivot": 0.32971,
+  "shadow_amt": 0.59325,
+  "shadow_hue": 259.10502,
+  "shadow_chroma": 0.09588,
+  "hl_amt": 0.48568,
+  "hl_start": 0.72845,
+  "hl_end": 0.61064,
+  "hl_hue": 45.14872,
+  "hl_chroma": 0.12294,
+  "hl_gate": 0.07,
+  "spec_amt": 0.41439,
+  "spec_start": 0.45623,
+  "green_shift": 29.85608,
+  "green_desat": 0.22235,
+  "olive_shift": -0.21588,
+  "olive_desat": 0.69664,
+  "sat": 1.08259,
+  "chroma_limit": 0.12483,
+  "knee": 0.92561
+ },
+ "rock": {
+  "exposure": -0.02522,
+  "gamma_r": 0.11792,
+  "contrast": 0.03387,
+  "hl_amt": 0.00321,
+  "hl_start": -0.03956,
+  "sat": 0.02709,
+  "shadow_amt": -0.07214,
+  "green_shift": -0.00796,
+  "olive_desat": -0.01175
+ },
+ "reef": {
+  "exposure": -0.2082,
+  "gamma_r": 0.4054,
+  "contrast": 0.16248,
+  "sat": 0.02256,
+  "shadow_amt": -0.22496,
+  "green_shift": 0.16589,
+  "olive_desat": 0.00339
+ },
+ "water": {
+  "exposure": 0.01435,
+  "contrast": 0.16091,
+  "sat": -0.14992
+ }
+}

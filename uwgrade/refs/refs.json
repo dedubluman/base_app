@@ -1,0 +1,4 @@
+[
+  {"name": "cave", "frame": 133, "src": "cave_src.jpg", "graded": "cave_graded.jpg"},
+  {"name": "bubbles", "frame": 281, "src": "bubbles_src.jpg", "graded": "bubbles_graded.jpg"}
+]
