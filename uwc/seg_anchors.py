@@ -18,7 +18,7 @@ from uwc.samtool import *
 # name -> text prompts tried in order until one returns an instance
 PROMPTS = {"person": ["person"], "hair": ["hair"], "snorkel": ["snorkel"], "shorts": ["shorts"],
            "watch": ["wristwatch"],
-           "mask": ["scuba mask", "diving mask", "goggles"], "stick": ["pole", "selfie stick", "monopod"]}
+           "mask": ["scuba mask"], "stick": ["pole", "selfie stick", "monopod"]}
 OUT = WORK / "anchors"
 
 

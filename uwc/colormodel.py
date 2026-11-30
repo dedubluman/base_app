@@ -62,7 +62,7 @@ def smooth_penalty(m: Map):
     return (d2 ** 2).mean() * 50.0
 
 
-def fit_hier(datasets: dict, steps=2500, lam_tie=0.02, lr=3e-3, resid=True, seed=0, log=print):
+def fit_hier(datasets: dict, steps=2500, lam_tie=0.02, lr=3e-3, resid=True, seed=0, log=print, lam_std=1.0):
     """datasets: {name: (x[N,3], y[N,3], w[N])} tensors in 0..1. Returns {name: Map}, shared Map."""
     torch.manual_seed(seed)
     shared = Map(resid)
@@ -80,10 +80,13 @@ def fit_hier(datasets: dict, steps=2500, lam_tie=0.02, lr=3e-3, resid=True, seed
             idx = torch.randint(0, x.shape[0], (min(x.shape[0], 20000),))
             xb, yb, wb = x[idx], y[idx], w[idx]
             pred = maps[k](xb)
-            de = (srgb_to_lab(pred) - srgb_to_lab(yb)).pow(2).sum(-1).add(1e-4).sqrt()
+            lp, lt = srgb_to_lab(pred), srgb_to_lab(yb)
+            de = (lp - lt).pow(2).sum(-1).add(1e-4).sqrt()
             l = (F.huber_loss(de, torch.zeros_like(de), delta=6.0, reduction="none") * wb).sum() / wb.sum()
+            # least squares under mis-registration flattens contrast; keep L/a/b spread equal to the reference
+            l = l + lam_std * ((lp.std(0) - lt.std(0)) ** 2).sum()
             loss = loss + l + smooth_penalty(maps[k])
-            parts.append(float(l))
+            parts.append(float(l.detach()))
             tie = sum(((p - q) ** 2).sum() for p, q in zip(maps[k].parameters(), shared.parameters()))
             loss = loss + lam_tie * tie
         loss.backward()

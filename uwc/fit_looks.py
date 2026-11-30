@@ -17,7 +17,7 @@ from uwc.seg_track import CUR
 U = Path("/root/.claude/uploads/d6437d5a-f7b6-5791-88da-bad48d6cea22")
 PAIRS = {"B": (0, U / "392a8722-image.png"), "A": (113, U / "c99bfe28-image.png"),
          "C": (296, U / "1e91a9a1-image.png")}
-GEAR = ["hair", "snorkel", "shorts", "watch", "mask", "stick"]
+GEAR = ["snorkel", "shorts", "watch", "mask", "stick"]   # hair is its own class
 
 
 def cur(f, n):
@@ -41,9 +41,10 @@ def class_masks(f, shape):
         m = cur(f, n)
         if m is not None:
             gear |= m
-    skin = person & ~dl(gear, 5)
-    water = ~dl(person | gear, 21)
-    return {"skin": er(skin, 9), "gear": er(gear, 3), "water": water}
+    hair = cur(f, "hair"); hair = z if hair is None else hair
+    skin = person & ~dl(gear, 5) & ~dl(hair, 5)
+    water = ~dl(person | gear | hair, 21)
+    return {"skin": er(skin, 9), "gear": er(gear, 3), "hair": er(hair, 5), "water": water}
 
 
 def load_pair(k):
@@ -62,9 +63,9 @@ def main():
     ap.add_argument("--steps", type=int, default=2000)
     ap.add_argument("--n", type=int, default=50000)
     a = ap.parse_args()
-    torch.set_num_threads(3)
+    torch.set_num_threads(1)
     rng = np.random.RandomState(0)
-    data = {c: {} for c in ("water", "skin", "gear")}
+    data = {c: {} for c in ("water", "skin", "gear", "hair")}
     ev = {c: {} for c in data}
     stats = {}
     for k in PAIRS:
@@ -88,13 +89,13 @@ def main():
             ev[c][k] = (x[:15000], y[:15000])
     print("pixel counts:", stats, flush=True)
     luts, report = {}, {}
-    for c in ("water", "skin", "gear"):
+    for c in ("water", "skin", "gear", "hair"):
         if not data[c]:
             continue
         t = time.time()
         print(f"== fitting {c}: looks {list(data[c])}", flush=True)
         maps, shared = fit_hier(data[c], steps=a.steps, resid=(c == "water"),
-                                lam_tie={"water": 0.02, "skin": 0.05, "gear": 0.05}[c])
+                                lam_tie={"water": 0.02, "skin": 0.05, "gear": 0.05, "hair": 0.05}[c])
         for k in data[c]:
             m0 = eval_de(Map(False), *ev[c][k])
             m1 = eval_de(maps[k], *ev[c][k])

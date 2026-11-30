@@ -114,39 +114,63 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--anchors", type=int, nargs="+", required=True)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--stride", type=int, default=1, help="track every n-th frame; the rest is flow-interpolated by seg_fuse")
+    ap.add_argument("--stride1", nargs="*", default=[], help="intervals lo-hi tracked at every frame (fast motion)")
+    ap.add_argument("--phase", default="FB", help="F, B or FB")
+    ap.add_argument("--only", nargs="*", default=[], help="restrict phase B to intervals lo-hi")
+    ap.add_argument("--nocarry", nargs="*", default=[], help="intervals lo-hi across which masks are never carried")
     a = ap.parse_args()
     ensure_jpgs()
     TRK.mkdir(parents=True, exist_ok=True)
     pred = build_predictor()
     anchors = sorted(a.anchors)
-    for lo, hi in zip(anchors[:-1], anchors[1:]):
-        frames = list(range(lo, hi + 1))
-        fdst = TRK / f"{lo:05d}_{hi:05d}_f.npz"
-        if not fdst.exists() or a.force:
-            seeds = load_cur(lo)
-            if not seeds:
-                print(f"[track] no curated masks at anchor {lo}", flush=True); continue
-            t = time.time()
-            got = track_one(pred, frames, 0, seeds, "forward")
-            h, w = next(iter(next(iter(got.values())).values())).shape
-            save_track(fdst, got, frames, (h, w))
-            print(f"[track] {lo}-{hi} forward: {len(frames)} frames, objs {list(seeds)}, {time.time() - t:.0f}s", flush=True)
-        # objects SAM text detection missed at `hi` are carried over from the forward pass
-        _, F = load_track(fdst)
-        for n, st in F.items():
-            p = CUR / f"{hi:05d}_{n}.png"
-            if not p.exists() and st[-1].sum() >= 25:
-                cv2.imwrite(str(p), st[-1].astype(np.uint8) * 255)
-                (CUR / f"{hi:05d}_{n}.carried").touch()
-                print(f"[track] anchor {hi}: {n} carried from forward pass ({int(st[-1].sum())} px)", flush=True)
-        bdst = TRK / f"{lo:05d}_{hi:05d}_b.npz"
-        if not bdst.exists() or a.force:
-            seeds = load_cur(hi)
-            t = time.time()
-            got = track_one(pred, frames, len(frames) - 1, seeds, "backward")
-            h, w = next(iter(next(iter(got.values())).values())).shape
-            save_track(bdst, got, frames, (h, w))
-            print(f"[track] {lo}-{hi} backward: {len(frames)} frames, objs {list(seeds)}, {time.time() - t:.0f}s", flush=True)
+    pairs = list(zip(anchors[:-1], anchors[1:]))
+
+    def run(lo, hi, direction):
+        st = 1 if f"{lo}-{hi}" in a.stride1 else a.stride
+        frames = list(range(lo, hi + 1, st))
+        if frames[-1] != hi:
+            frames.append(hi)
+        dst = TRK / f"{lo:05d}_{hi:05d}_{direction[0]}.npz"
+        seed_f = lo if direction == "forward" else hi
+        seeds = load_cur(seed_f)
+        if dst.exists() and not a.force:
+            _, old = load_track(dst)
+            if set(old) >= set(seeds):          # nothing new to seed since the last sweep
+                return False
+        if not seeds:
+            return False
+        t = time.time()
+        got = track_one(pred, frames, frames.index(seed_f), seeds, direction)
+        h, w = next(iter(next(iter(got.values())).values())).shape
+        save_track(dst, got, frames, (h, w))
+        print(f"[track] {lo}-{hi} {direction}: {len(frames)} frames, objs {list(seeds)}, {time.time() - t:.0f}s", flush=True)
+        # objects SAM text detection missed at the far anchor are carried over from this pass
+        far = hi if direction == "forward" else lo
+        if f"{lo}-{hi}" in a.nocarry:
+            return True
+        _, T = load_track(dst)
+        k = -1 if direction == "forward" else 0
+        for n, st in T.items():
+            pth = CUR / f"{far:05d}_{n}.png"
+            if not pth.exists() and st[k].sum() >= 25:
+                cv2.imwrite(str(pth), st[k].astype(np.uint8) * 255)
+                (CUR / f"{far:05d}_{n}.carried").touch()
+                print(f"[track] anchor {far}: {n} carried ({int(st[k].sum())} px)", flush=True)
+        return True
+
+    # phase F: left -> right, objects missing at `hi` are carried forward; phase B: right -> left, objects
+    # missing at `lo` are carried backward. Run order guarantees every object is seeded without re-running.
+    if "F" in a.phase:
+        for lo, hi in pairs:
+            run(lo, hi, "forward")
+        print("[track] forward phase done", flush=True)
+    if "B" in a.phase:
+        for lo, hi in reversed(pairs):
+            if a.only and f"{lo}-{hi}" not in a.only:
+                continue
+            run(lo, hi, "backward")
+        print("[track] backward phase done", flush=True)
     print("TRACK_DONE", flush=True)
 
 
