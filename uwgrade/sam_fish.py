@@ -45,6 +45,8 @@ def main():
     if a.prompt_frame not in idx:
         idx = sorted(set(idx) | {a.prompt_frame})
     out = REPO / "masks" / f"{a.stem}__fish" / a.tag
+    if (out / "DONE").exists():
+        print("[sam] already done, skipping"); return
     shutil.rmtree(out, ignore_errors=True); out.mkdir(parents=True)
     cache = REPO / ".cache"; cache.mkdir(exist_ok=True)
     cdir = cache / f"sam_chunk_{a.stem}_{a.tag}"
@@ -112,6 +114,7 @@ def main():
         print(f"[sam] frame {fi} objs={list(map(int,o['out_obj_ids']))} {time.time()-t0:.0f}s", flush=True)
         (out / "log.json").write_text(json.dumps(log))
     pred.handle_request({"type": "close_session", "session_id": sid})
+    (out / "DONE").write_text("ok")
     print("[sam] done", time.time() - t0, flush=True)
 
 if __name__ == "__main__":
