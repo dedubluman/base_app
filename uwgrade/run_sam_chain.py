@@ -11,7 +11,7 @@ import json, subprocess, sys
 from pathlib import Path
 import cv2, numpy as np
 REPO = Path(__file__).resolve().parents[1]
-STRIDE, CH, OV = 2, 72, 4   # source-frame stride, chunk length (src frames), overlap (src frames)
+STRIDE, CH, OV = 3, 66, 6   # source-frame stride, chunk length (src frames), overlap (src frames)
 
 def derive_points(m, n_pos=4, n_neg=4):
     m = m.astype(np.uint8)
@@ -47,17 +47,29 @@ def run(tag, start, end, prompt_frame, pos, neg, box):
 def last_mask(tag, frame):
     return cv2.imread(str(REPO / f"masks/clip__fish/{tag}/obj_1/{frame:05d}.png"), 0) > 127
 
+def plan(END):
+    out, start = [], 0
+    while start < END:
+        end = min(start + CH, END); out.append((start, end))
+        if end >= END: break
+        start = end - OV
+    return out
+
 if __name__ == "__main__":
     END = int(sys.argv[1]) if len(sys.argv) > 1 else 300
-    # chunk 0: anchored on verified keyframe 56
-    run("c0", 0, CH, 56, ["545,915", "300,940", "60,955", "330,892", "415,1010", "400,1040"], ["420,1110", "350,1118", "300,830", "650,1010"], "0,880,610,1090")
-    start, ci = CH - OV, 1
-    prev_tag = "c0"
-    while start < END:
-        end = min(start + CH, END)
-        anchor = start if (start % STRIDE == 0) else start + 1
-        am = last_mask(prev_tag, anchor); pos, neg = derive_points(am)
-        tag = f"c{ci}"; print("chunk", tag, start, end, "anchor", anchor, pos, neg, flush=True)
-        run(tag, start, end, anchor, pos, neg, bbox(am))
-        prev_tag, ci, start = tag, ci + 1, end - OV
-    print("CHAIN DONE", flush=True)
+    MAXC = int(sys.argv[2]) if len(sys.argv) > 2 else 1          # chunks to run this call (resumable)
+    ran = 0
+    for ci, (start, end) in enumerate(plan(END)):
+        tag = f"c{ci}"
+        if (REPO / f"masks/clip__fish/{tag}/DONE").exists():
+            continue
+        if ran >= MAXC: break
+        if ci == 0:
+            run(tag, start, end, 56, ["545,915", "300,940", "60,955", "330,892", "415,1010", "400,1040"],
+                ["420,1110", "350,1118", "300,830", "650,1010"], "0,880,610,1090")
+        else:
+            am = last_mask(f"c{ci-1}", start); pos, neg = derive_points(am)
+            print("chunk", tag, start, end, pos, neg, flush=True)
+            run(tag, start, end, start, pos, neg, bbox(am))
+        ran += 1; print("finished", tag, flush=True)
+    print("remaining:", [f"c{i}" for i in range(len(plan(END))) if not (REPO / f"masks/clip__fish/c{i}/DONE").exists()], flush=True)
