@@ -1,0 +1,128 @@
+[
+ {
+  "frame": 0,
+  "prob": 0.9609375,
+  "iou_vs_tracked": 0.930373001776199,
+  "n_detections": 1
+ },
+ {
+  "frame": 25,
+  "prob": 0.95703125,
+  "iou_vs_tracked": 0.9415605095541402,
+  "n_detections": 1
+ },
+ {
+  "frame": 34,
+  "prob": 0.9609375,
+  "iou_vs_tracked": 0.9382584951456311,
+  "n_detections": 1
+ },
+ {
+  "frame": 50,
+  "prob": 0.9609375,
+  "iou_vs_tracked": 0.9354884047786367,
+  "n_detections": 1
+ },
+ {
+  "frame": 68,
+  "prob": 0.95703125,
+  "iou_vs_tracked": 0.9429583005507475,
+  "n_detections": 1
+ },
+ {
+  "frame": 75,
+  "prob": 0.9609375,
+  "iou_vs_tracked": 0.9480840543881335,
+  "n_detections": 1
+ },
+ {
+  "frame": 100,
+  "prob": 0.96484375,
+  "iou_vs_tracked": 0.9529016890428758,
+  "n_detections": 1
+ },
+ {
+  "frame": 102,
+  "prob": 0.96484375,
+  "iou_vs_tracked": 0.9527517064846417,
+  "n_detections": 1
+ },
+ {
+  "frame": 125,
+  "prob": 0.96484375,
+  "iou_vs_tracked": 0.9564902102973168,
+  "n_detections": 1
+ },
+ {
+  "frame": 136,
+  "prob": 0.97265625,
+  "iou_vs_tracked": 0.9586300440827399,
+  "n_detections": 1
+ },
+ {
+  "frame": 150,
+  "prob": 0.97265625,
+  "iou_vs_tracked": 0.9489557356608479,
+  "n_detections": 1
+ },
+ {
+  "frame": 170,
+  "prob": 0.97265625,
+  "iou_vs_tracked": 0.9636311976132973,
+  "n_detections": 1
+ },
+ {
+  "frame": 175,
+  "prob": 0.96875,
+  "iou_vs_tracked": 0.9689208832283519,
+  "n_detections": 1
+ },
+ {
+  "frame": 200,
+  "prob": 0.96875,
+  "iou_vs_tracked": 0.9696862675849078,
+  "n_detections": 1
+ },
+ {
+  "frame": 204,
+  "prob": 0.97265625,
+  "iou_vs_tracked": 0.9690893421430623,
+  "n_detections": 1
+ },
+ {
+  "frame": 225,
+  "prob": 0.97265625,
+  "iou_vs_tracked": 0.9741007194244604,
+  "n_detections": 1
+ },
+ {
+  "frame": 238,
+  "prob": 0.97265625,
+  "iou_vs_tracked": 0.9726603575184016,
+  "n_detections": 1
+ },
+ {
+  "frame": 250,
+  "prob": 0.97265625,
+  "iou_vs_tracked": 0.9725247412897103,
+  "n_detections": 1
+ },
+ {
+  "frame": 272,
+  "prob": 0.9765625,
+  "iou_vs_tracked": 0.9781240635301168,
+  "n_detections": 1
+ },
+ {
+  "frame": 275,
+  "prob": 0.9765625,
+  "iou_vs_tracked": 0.976199551094736,
+  "n_detections": 1
+ },
+ {
+  "frame": 298,
+  "prob": 0.9765625,
+  "iou_vs_tracked": 1.0,
+  "n_detections": 1
+ }
+]
