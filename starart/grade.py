@@ -71,6 +71,11 @@ def apply_global(rgb, params, star_a, art_a, gain_strength=1.0):
     grey = np.repeat(luma(rgb)[..., None], 3, 2)
     safe = np.clip(rgb * (1 - wc) + grey * wc, 0, 1)
     out = np.clip(feats(safe.reshape(-1, 3)) @ Wt, 0, 1).reshape(h, w, 3)
+    # The look has no red in the environment: compress any positive Lab a* (red/magenta) the fit lets
+    # through on small saturated warm spots of the source (algae) so they cannot read as red specks.
+    lo = _lab(out)
+    lo[..., 1] = lo[..., 1] - 0.85 * np.maximum(lo[..., 1], 0)
+    out = _rgb(lo)
     c = np.array(params["gain_coef"], np.float32)
     B = gain_basis((h, w), star_a, art_a)
     lg = sum(ci * bi for ci, bi in zip(c, B)) * gain_strength
@@ -157,7 +162,7 @@ def global_clarity(rgb, exclude_alpha, amount, w):
     lab = _lab(rgb)
     L = lab[..., 0]
     s = w / 1080.0
-    L2 = local_contrast(L, (1.6 * s, 6 * s), (amount, amount * 0.7), limit=12)
+    L2 = local_contrast(L, (1.6 * s, 6 * s), (amount, amount * 0.7), limit=8)
     lab[..., 0] = L + (L2 - L) * (1 - exclude_alpha)
     return _rgb(lab)
 
@@ -170,7 +175,7 @@ PARAMS = {
     "art_contrast": 1.55, "art_contrast_dark": 1.1, "art_floor": 17.0, "art_L": 43.0, "art_clarity": (0.55, 0.8, 0.6),
     "art_ab_shadow": (3.0, 10.0), "art_ab_mid": (9.0, 30.0), "art_ab_high": (8.0, 46.0),
     "art_src_chroma_keep": 0.0,
-    "clarity": 0.28,
+    "clarity": 0.2,
 }
 
 

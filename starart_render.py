@@ -6,7 +6,7 @@ Layouts: pillarbox (default, exactly 1920x1080), blur (1920x1080, blurred-fill s
 """
 from __future__ import annotations
 import argparse, json, subprocess, shutil
-from multiprocessing import Pool
+import multiprocessing as mp
 from pathlib import Path
 import cv2, numpy as np
 from scipy.ndimage import gaussian_filter1d
@@ -94,7 +94,7 @@ def main():
     lo, hi = (0, n) if a.frames is None else map(int, a.frames.split(":"))
     ctx = dict(png=png, gdir=gdir, root=root, params=look["global"], P=P, stats=stats)
     print(f"[render] grading frames {lo}-{hi - 1} on {a.workers} workers", flush=True)
-    with Pool(a.workers, initializer=init, initargs=(ctx,)) as pool:
+    with mp.get_context("spawn").Pool(a.workers, initializer=init, initargs=(ctx,)) as pool:   # fork + OpenCV threads deadlocks
         for k, _ in enumerate(pool.imap_unordered(render_one, range(lo, hi))):
             if k % 25 == 0:
                 print(f"[render] {k}/{hi - lo}", flush=True)
