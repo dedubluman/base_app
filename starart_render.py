@@ -35,7 +35,8 @@ def render_one(i):
     rgb = cv2.cvtColor(cv2.imread(str(c["png"] / f"{i:05d}.png")), cv2.COLOR_BGR2RGB).astype(np.float32) / 255
     star, art = load_alpha(c["root"], "starfish", i), load_alpha(c["root"], "artifact", i)
     st = {k: float(c["stats"][k][i]) for k in c["stats"]}
-    out = G.render_frame(rgb, c["params"], star, art, c["P"], st)
+    star, art, art_w = G.prepare_mattes(rgb, star, art)
+    out = G.render_frame(rgb, c["params"], star, art, c["P"], st, art_w)
     # TPDF dither (+/-1 LSB) so deep teal gradients do not band after 8-bit quantisation + x264
     rng = np.random.default_rng(1000 + i)
     d = (rng.random(out.shape, np.float32) - rng.random(out.shape, np.float32)) / 255.0

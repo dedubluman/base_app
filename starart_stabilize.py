@@ -30,6 +30,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", type=Path, required=True)
     ap.add_argument("--out", type=Path, default=REPO / "out")
+    ap.add_argument("--objects", default="starfish,artifact")
     a = ap.parse_args()
     stem = a.input.stem
     root = REPO / "masks" / f"{stem}__sa"
@@ -42,7 +43,7 @@ def main():
     diag_dir = a.out / "diag"; diag_dir.mkdir(parents=True, exist_ok=True)
     report = {"frames": n, "objects": {}}
     final = {}
-    for name, cfg in OBJS.items():
+    for name, cfg in ((k, v) for k, v in OBJS.items() if k in a.objects.split(",")):
         raw = []
         for i in range(n):
             m = cv2.imread(str(root / name / f"{i:05d}.png"), 0)
@@ -65,7 +66,7 @@ def main():
         fin, bin_masks = [], []
         for i in range(n):
             al, b = S.cleanup(alpha[i], **cfg)
-            al = S.feather(al, 0.9 * w / 1080, shrink=0.0)
+            al = S.feather(al, 0.5 * w / 1080, shrink=0.0)   # light AA only: render-time refine.py builds the final edge
             fin.append(al); bin_masks.append(b)
             cv2.imwrite(str(outdir / f"{i:05d}.png"), (al * 255 + 0.5).astype(np.uint8))
         d3 = S.diagnose(bin_masks, flows)
@@ -80,7 +81,8 @@ def main():
         print(f"[stab] {name}: raw flagged {len(bad)} -> final flagged {len(report['objects'][name]['final_flagged_frames'])}; "
               f"min nb-IoU {d['iou_nb'].min():.2f} -> {d3['iou_nb'].min():.2f}; empty {len(report['objects'][name]['empty_frames'])}", flush=True)
     (diag_dir / "report.json").write_text(json.dumps(report, indent=1))
-    contact_sheets(a.input, final, report, diag_dir, n, h, w)
+    if set(final) == set(OBJS):
+        contact_sheets(a.input, final, report, diag_dir, n, h, w)
 
 
 def contact_sheets(video, final, report, diag_dir, n, h, w):

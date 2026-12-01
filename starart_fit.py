@@ -64,8 +64,8 @@ def main():
 
 
 def render_still(rgb, params, star, art, P):
-    w = rgb.shape[1]
-    return G.render_frame(rgb, params, S.feather(star, 0.8 * w / 1080), S.feather(art, 0.8 * w / 1080), P)
+    sa, aa, aw = G.prepare_mattes(rgb, star, art)
+    return G.render_frame(rgb, params, sa, aa, P, None, aw)
 
 
 if __name__ == "__main__":

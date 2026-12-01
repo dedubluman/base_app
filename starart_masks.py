@@ -66,11 +66,14 @@ def main():
 
     # --- chained tracking ---------------------------------------------------
     t0 = time.time()
-    chain(pred, frames, cache, out / "artifact", "artifact_b", "artifact", ART_SEED, art_seed,
+    done = lambda nm: len(list((out / nm).glob("*.png"))) >= n      # resume: skip finished objects
+    if not done("artifact"):
+      chain(pred, frames, cache, out / "artifact", "artifact_b", "artifact", ART_SEED, art_seed,
           "backward", 0, n, a.chunk, a.overlap, seed_points=art_pts, log=lambda s: print(s, flush=True))
-    chain(pred, frames, cache, out / "artifact", "artifact_f", "artifact", ART_SEED, art_seed,
+      chain(pred, frames, cache, out / "artifact", "artifact_f", "artifact", ART_SEED, art_seed,
           "forward", 0, n, a.chunk, a.overlap, seed_points=art_pts, log=lambda s: print(s, flush=True))
-    chain(pred, frames, cache, out / "starfish", "starfish_b", "starfish", STAR_SEED, star_seed,
+    if not done("starfish"):
+      chain(pred, frames, cache, out / "starfish", "starfish_b", "starfish", STAR_SEED, star_seed,
           "backward", 0, n, a.chunk, a.overlap, log=lambda s: print(s, flush=True))
     print(f"[done] {time.time() - t0:.0f}s", flush=True)
 

@@ -126,8 +126,11 @@ def grade_artifact(g_rgb, alpha, p, w, Lm=None):
     s = w / 1080.0
     # normalise artifact luma around its own median -> consistent look as light changes
     L = cv2.GaussianBlur(L, (0, 0), 0.8 * s)            # keep sensor noise out of the clarity boost
-    Ln = (L - Lm) * p["art_contrast"] + p["art_L"]
+    dL = L - Lm
+    dL = np.where(dL < 0, dL * p["art_contrast_dark"], dL * p["art_contrast"])   # keep shadows from crushing
+    Ln = dL + p["art_L"]
     Ln = local_contrast(Ln, (3 * s, 10 * s, 28 * s), p["art_clarity"], limit=16)
+    fl = p["art_floor"]; Ln = fl + 5.0 * np.logaddexp(0, (Ln - fl) / 5.0)      # soft floor (no black speckle)
     Ln = np.clip(Ln, 2, 98)
     # tritone: shadow bronze-brown -> mid ochre -> highlight pale gold (Lab ab)
     t = np.clip((Ln - 15) / 70.0, 0, 1)
@@ -156,7 +159,7 @@ PARAMS = {
     "star_hue_deg": 6.0, "star_hue_keep": 0.5, "star_chroma": 50.0, "star_chroma_var": 0.5,
     "star_contrast": 1.0, "star_L": 52.0, "star_clarity": 0.5,
     # artifact: bronze / ochre / stone-gold
-    "art_contrast": 1.55, "art_L": 43.0, "art_clarity": (0.7, 0.8, 0.6),
+    "art_contrast": 1.55, "art_contrast_dark": 1.1, "art_floor": 17.0, "art_L": 43.0, "art_clarity": (0.7, 0.8, 0.6),
     "art_ab_shadow": (3.0, 10.0), "art_ab_mid": (9.0, 30.0), "art_ab_high": (8.0, 46.0),
     "art_src_chroma_keep": 0.0,
     "clarity": 0.35,
@@ -178,7 +181,15 @@ def region_stats(rgb, star_a, art_a):
     return out
 
 
-def render_frame(rgb, params, star_a, art_a, P, st=None):
+def prepare_mattes(rgb, star_raw, art_raw):
+    """Stabilised mattes -> refined, edge-blended alphas (see refine.py)."""
+    from . import refine as R
+    star_a = R.refine_starfish(star_raw, rgb)
+    art_a = R.refine_artifact(art_raw, rgb)
+    return star_a, art_a, R.shadow_weight(rgb, art_a)
+
+
+def render_frame(rgb, params, star_a, art_a, P, st=None, art_w=None):
     """rgb float 0..1 source frame; star_a/art_a already-feathered 0..1 mattes."""
     h, w = rgb.shape[:2]
     st = st or {}
@@ -190,5 +201,6 @@ def render_frame(rgb, params, star_a, art_a, P, st=None):
         out = out * (1 - star_a[..., None]) + gs * star_a[..., None]                # SOURCE pixels: the bg-fitted
     if art_a.max() > 0:                                                              # polynomial is invalid for them
         ga = grade_artifact(rgb, art_a, P, w, st.get("art_Lm"))
-        out = out * (1 - art_a[..., None]) + ga * art_a[..., None]
+        ab = art_a if art_w is None else art_a * (1 - P.get("art_shadow_mix", 0.9) * (1 - art_w))
+        out = out * (1 - ab[..., None]) + ga * ab[..., None]
     return np.clip(out, 0, 1)
