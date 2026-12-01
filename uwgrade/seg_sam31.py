@@ -92,7 +92,7 @@ def main() -> int:
               f"{np.mean(list(nobj.values())):.1f} cover {cov:.2f} {time.time()-t1:.0f}s "
               f"RSS {psutil.Process().memory_info().rss/2**30:.1f}GB", flush=True)
         gc.collect()
-    (out / "meta.json").write_text(json.dumps({"prompt": a.prompt, "stride": a.stride, "keyframes": sorted(done),
+    (out / "meta.json").write_text(json.dumps({"prompt": a.prompt, "stride": a.stride, "keyframes": sorted(int(q.stem[3:]) for q in out.glob("kf_*.png")),
                                                "w": w, "h": h, "n_frames": n_all, "device": "cpu"}))
     print(f"[sam:{a.name}] done {time.time()-t0:.0f}s", flush=True)
     return 0

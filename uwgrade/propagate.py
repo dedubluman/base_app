@@ -31,7 +31,7 @@ def pullback_flows(g):
     """flow[t]: maps a pixel of frame t+1 to its position in frame t (backward flow t+1 -> t)."""
     out = []
     for t in range(len(g) - 1):
-        out.append(cv2.calcOpticalFlowFarneback(g[t + 1], g[t], None, 0.5, 4, 21, 3, 7, 1.5, 0))
+        out.append(cv2.calcOpticalFlowFarneback(g[t + 1], g[t], None, 0.5, 4, 21, 3, 7, 1.5, 0).astype(np.float16))
     return out
 
 
@@ -39,12 +39,12 @@ def pullforward_flows(g):
     """flowF[t]: maps a pixel of frame t to its position in frame t+1 (used for backward chain)."""
     out = []
     for t in range(len(g) - 1):
-        out.append(cv2.calcOpticalFlowFarneback(g[t], g[t + 1], None, 0.5, 4, 21, 3, 7, 1.5, 0))
+        out.append(cv2.calcOpticalFlowFarneback(g[t], g[t + 1], None, 0.5, 4, 21, 3, 7, 1.5, 0).astype(np.float16))
     return out
 
 
 def warp(m, flow):
-    h, w = m.shape
+    h, w = m.shape; flow = flow.astype(np.float32)
     gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
     return cv2.remap(m, gx + flow[..., 0], gy + flow[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 

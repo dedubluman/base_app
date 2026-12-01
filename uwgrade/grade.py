@@ -108,7 +108,7 @@ def main():
              "-vf", "scale=-2:1080:flags=lanczos:out_color_matrix=bt709:out_range=tv,pad=1920:1080:(ow-iw)/2:0:black,format=yuv420p",
              "-c:v", "libx264", "-preset", "slow", "-crf", str(cfg.get("crf", 14)), "-profile:v", "high",
              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-             "-c:a", "copy", "-movflags", "+faststart", "-shortest", str(tmp)], stdin=subprocess.PIPE)
+             "-c:a", "copy", "-movflags", "+faststart", str(tmp)], stdin=subprocess.PIPE)
     lo, hi = (0, N) if a.frames is None else map(int, a.frames.split(":"))
     t0 = time.time(); lums = []
     for i in range(N):
@@ -134,7 +134,7 @@ def main():
         if rc: raise SystemExit(f"encode failed rc={rc}")
         tmp.replace(a.output)
         print(f"[grade] wrote {a.output}")
-    L = np.array(lums); d = np.abs(np.diff(L))
+    L = np.array(lums); d = np.abs(np.diff(L)) if len(L) > 1 else np.zeros(1)
     print(f"[grade] luma flicker: max frame-to-frame |dY| {d.max():.4f} (mean {d.mean():.4f})")
 
 if __name__ == "__main__":
