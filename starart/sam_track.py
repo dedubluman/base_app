@@ -50,6 +50,29 @@ def prompts_from_mask(m: np.ndarray, n_pos=6, n_neg=6):
     return pts, labels
 
 
+def kmeans_prompts(m: np.ndarray, kp=24, kn=14):
+    """Positives = k-means centres of the (eroded) mask, so EVERY part of the object (lobes, thin
+    appendages) carries a click; negatives = k-means centres of a ring just outside it.
+    A 6-click seed lost the dome lobe and the side cylinder at chunk seams (see README)."""
+    h, w = m.shape
+    m8 = m.astype(np.uint8)
+    crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5)
+    ys, xs = np.nonzero(cv2.erode(m8, np.ones((5, 5), np.uint8)))
+    if len(ys) < kp:
+        ys, xs = np.nonzero(m8)
+    c = np.stack([xs, ys], 1).astype(np.float32)
+    _, _, cen = cv2.kmeans(c, min(kp, len(c)), None, crit, 3, cv2.KMEANS_PP_CENTERS)
+    pts = [[x / w, y / h] for x, y in cen]; lab = [1] * len(pts)
+    sc = float(np.sqrt(max(m8.sum(), 1)))
+    outer = cv2.distanceTransform(1 - m8, cv2.DIST_L2, 5)
+    ys, xs = np.nonzero((outer > 0.07 * sc) & (outer < 0.12 * sc))
+    if len(ys) >= kn:
+        c = np.stack([xs, ys], 1).astype(np.float32)
+        _, _, cn = cv2.kmeans(c, kn, None, crit, 3, cv2.KMEANS_PP_CENTERS)
+        pts += [[x / w, y / h] for x, y in cn]; lab += [0] * kn
+    return pts, lab
+
+
 def patch_tracker_only(pred):
     """Tracker-only propagation: frames without a cached detector pass would
     otherwise return {} (see diver_masks_bwd.py)."""
@@ -98,7 +121,7 @@ def track_chunk(pred, frames_dir, cache, tag, a, b, seed, text, direction, point
 
 
 def chain(pred, frames_dir, cache, out_dir, name, text, seed_frame, seed_mask, direction,
-          lo, hi, chunk=40, overlap=6, seed_points=None, log=print):
+          lo, hi, chunk=40, overlap=6, seed_points=None, log=print, prompt_fn=None):
     """Chain chunks from seed_frame away to lo (backward) or hi-1 (forward).
     Writes out_dir/<frame>.png; returns {frame: mask}. Seam frames keep the
     mask tracked closest to its seed."""
@@ -117,7 +140,7 @@ def chain(pred, frames_dir, cache, out_dir, name, text, seed_frame, seed_mask, d
         if first and seed_points is not None:
             pts, lab = seed_points
         else:
-            pts, lab = prompts_from_mask(res[cur])
+            pts, lab = (prompt_fn or prompts_from_mask)(res[cur])
         got, _ = track_chunk(pred, frames_dir, cache, f"{name}", a, b, cur, text, direction, pts, lab)
         for fi, m in got.items():
             if fi == cur:

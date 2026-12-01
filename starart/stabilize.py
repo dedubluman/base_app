@@ -81,6 +81,13 @@ def temporal_alpha(masks, flows, repair=None, radius=2, strong=(0.4, 0.6)):
             m = masks[s].astype(np.float32)
             acc += wk * (m if k == 0 else warp(m, flows.grid(t, k)))
             ws += wk
+        if ws == 0:   # every neighbour distrusted -> fall back to the plain vote rather than an empty matte
+            for k in range(-radius, radius + 1):
+                s2 = t + k
+                if 0 <= s2 < n:
+                    wk = {0: 3.0, 1: 2.0, 2: 1.0}[abs(k)]
+                    m = masks[s2].astype(np.float32)
+                    acc += wk * (m if k == 0 else warp(m, flows.grid(t, k))); ws += wk
         a = acc / max(ws, 1e-6)
         lo, hi = strong
         a = np.clip((a - lo) / (hi - lo), 0, 1)

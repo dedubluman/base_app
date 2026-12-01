@@ -26,28 +26,36 @@ def _lab_chroma(rgb):
 
 
 def refine_starfish(alpha, rgb, p=None):
-    """Contract ~1 px, feather ~2.5 px and drop sand-coloured fringe pixels (no pink rim)."""
-    p = {"contract": 0.012, "feather": 0.011, "guard": True, **(p or {})}
+    """Colour-guarded soft edge (no light rim).
+
+    The tracked matte is only a *geometric* hint. The edge is rebuilt from its signed distance with a
+    subtle ~2.5 px feather, then multiplied by a saturation guard in a narrow band around the
+    contour: pixels that are starfish-coloured keep the pink grade even if SAM cut a pixel too
+    tight (so no orange/white fringe is left behind), pixels that are sand / shadow lose it even if
+    SAM cut a pixel too wide (so no pink halo on the seabed)."""
+    p = {"grow": 1.8, "feather": 0.011, **(p or {})}
     b = alpha > 0.5
     if b.sum() < 30:
         return alpha * 0
     h, w = alpha.shape
     res = w / 1080.0
     sc = float(np.sqrt(b.sum()))
-    r = float(np.clip(p["contract"] * sc, 0.6, 1.8)) * res           # px the edge moves inwards
     f = float(np.clip(p["feather"] * sc, 0.7, 1.6)) * res            # half feather width
+    grow = float(np.clip(0.02 * sc, 0.8, p["grow"])) * res           # let the guard reach fringe pixels
     sd = _sdf(b)
-    a = _smoothstep((sd - (r - f)) / (2 * f))
-    if p["guard"]:
-        lab, c = _lab_chroma(rgb)
-        inner = sd > 3.0 * res
-        if inner.sum() > 10:
-            c_in = float(np.median(c[inner]))
-            lo, hi = 0.40 * c_in, 0.70 * c_in
-            band = np.abs(sd) < 4.5 * res
-            # fringe pixels that are not saturated like the animal (sand / shadow) lose alpha
-            guard = _smoothstep((cv2.GaussianBlur(c, (0, 0), 0.7) - lo) / max(hi - lo, 1e-3))
-            a = np.where(band, a * np.maximum(guard, _smoothstep((sd - 2.5 * res) / (1.5 * res))), a)
+    geom = _smoothstep((sd + grow - 0.0 + f) / (2 * f))
+    lab, c = _lab_chroma(rgb)
+    c = cv2.GaussianBlur(c, (0, 0), 0.8 * res)
+    inner = sd > 3.0 * res
+    if inner.sum() < 10:
+        return geom.astype(np.float32)
+    c_in = float(np.median(c[inner]))
+    lo, hi = 0.42 * c_in, 0.72 * c_in
+    guard = _smoothstep((c - lo) / max(hi - lo, 1e-3))
+    deep = _smoothstep((sd - 2.0 * res) / (1.5 * res))               # well inside: always starfish
+    a = geom * np.maximum(guard, deep)
+    # outside the geometric reach nothing may be painted
+    a = np.where(sd < -(grow + 2 * f + 1.0 * res), 0.0, a)
     return a.astype(np.float32)
 
 
@@ -78,3 +86,40 @@ def shadow_weight(rgb, alpha, lo=0.40, hi=0.75):
         return np.ones_like(alpha)
     Lm = float(np.median(lab[..., 0][m]))
     return _smoothstep((L - lo * Lm) / ((hi - lo) * Lm)).astype(np.float32)
+
+
+def _norm_blur(img, w, sigma):
+    """Normalised convolution: weighted local average of img (H,W,3) using weights w (H,W)."""
+    num = cv2.GaussianBlur(img * w[..., None], (0, 0), sigma)
+    den = cv2.GaussianBlur(w, (0, 0), sigma)[..., None]
+    return num / np.maximum(den, 1e-4), den[..., 0]
+
+
+def starfish_edge_pass(comp, star_graded, star_a):
+    """Kill edge rims on a composite.
+    comp         : frame after the global grade (starfish not yet composited), float RGB
+    star_graded  : fully graded starfish colours
+    star_a       : refined starfish alpha
+    Returns the final composite. Inner rim (<=2.5 px) takes the body's own pink (normalised
+    convolution of the deep interior), the outer ring (<=4.5 px outside) takes the surrounding
+    seabed colour, so neither the lightened source edge pixels nor the cut leave an outline."""
+    h, w = star_a.shape
+    res = w / 1080.0
+    b = star_a > 0.5
+    if b.sum() < 30:
+        return comp
+    sd = _sdf(b)
+    # --- inner rim: pull the colour from deeper inside the animal
+    deep = (sd > 3.2 * res).astype(np.float32)
+    body, den = _norm_blur(star_graded, deep, 2.5 * res)
+    w_in = _smoothstep((3.2 * res - sd) / (3.2 * res)) * (den > 0.02)
+    sg = star_graded * (1 - 0.9 * w_in[..., None]) + body * 0.9 * w_in[..., None]
+    out = comp * (1 - star_a[..., None]) + sg * star_a[..., None]
+    # --- outer ring: replace lightened fringe pixels by the local seabed colour
+    far = (_smoothstep((-sd - 3.5 * res) / (1.5 * res))).astype(np.float32)
+    bgc, den2 = _norm_blur(comp, far, 2.0 * res)
+    hp = np.clip(comp - cv2.GaussianBlur(comp, (0, 0), 1.6 * res), -0.05, 0.05)   # keep seabed grain in the fill
+    ring = _smoothstep((-sd + 0.6 * res) / (1.0 * res)) * (1 - _smoothstep((-sd - 3.0 * res) / (1.5 * res)))
+    ring = ring * (den2 > 0.02) * (1 - star_a) * 0.85
+    out = out * (1 - ring[..., None]) + (bgc + 0.8 * hp) * ring[..., None]
+    return out

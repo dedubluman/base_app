@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2, numpy as np, torch
 from shades.config import Masking
 from shades.masking import _build_predictor, extract_jpeg_frames
-from starart.sam_track import chain, patch_tracker_only, REPO
+from starart.sam_track import chain, patch_tracker_only, kmeans_prompts, REPO
 
 W, H = 1080, 1920
 STAR_SEED = 298                      # last frame: starfish largest, detected by text
@@ -69,9 +69,9 @@ def main():
     done = lambda nm: len(list((out / nm).glob("*.png"))) >= n      # resume: skip finished objects
     if not done("artifact"):
       chain(pred, frames, cache, out / "artifact", "artifact_b", "artifact", ART_SEED, art_seed,
-          "backward", 0, n, a.chunk, a.overlap, seed_points=art_pts, log=lambda s: print(s, flush=True))
+          "backward", 0, n, a.chunk, a.overlap, seed_points=art_pts, log=lambda s: print(s, flush=True), prompt_fn=kmeans_prompts)
       chain(pred, frames, cache, out / "artifact", "artifact_f", "artifact", ART_SEED, art_seed,
-          "forward", 0, n, a.chunk, a.overlap, seed_points=art_pts, log=lambda s: print(s, flush=True))
+          "forward", 0, n, a.chunk, a.overlap, seed_points=art_pts, log=lambda s: print(s, flush=True), prompt_fn=kmeans_prompts)
     if not done("starfish"):
       chain(pred, frames, cache, out / "starfish", "starfish_b", "starfish", STAR_SEED, star_seed,
           "backward", 0, n, a.chunk, a.overlap, log=lambda s: print(s, flush=True))

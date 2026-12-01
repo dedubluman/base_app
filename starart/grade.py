@@ -62,7 +62,15 @@ def fit_global(src, ref, bg, star_a, art_a, iters=6, ridge=1e-3):
 def apply_global(rgb, params, star_a, art_a, gain_strength=1.0):
     h, w = rgb.shape[:2]
     Wt = np.array(params["poly"], np.float32)
-    out = np.clip(feats(np.clip(rgb, 0, 1).reshape(-1, 3)) @ Wt, 0, 1).reshape(h, w, 3)
+    # The polynomial was fitted on background colours only; saturated warm pixels (the starfish and its
+    # fringe) are out of its training range and would explode to white. Pull them toward their own
+    # luma before the transform so any fringe stays a plausible dark/teal colour.
+    lab = _lab(rgb)
+    C = cv2.GaussianBlur(np.hypot(lab[..., 1], lab[..., 2]), (0, 0), 0.8)
+    wc = np.clip((C - 18.0) / 14.0, 0, 1)[..., None] * 0.9
+    grey = np.repeat(luma(rgb)[..., None], 3, 2)
+    safe = np.clip(rgb * (1 - wc) + grey * wc, 0, 1)
+    out = np.clip(feats(safe.reshape(-1, 3)) @ Wt, 0, 1).reshape(h, w, 3)
     c = np.array(params["gain_coef"], np.float32)
     B = gain_basis((h, w), star_a, art_a)
     lg = sum(ci * bi for ci, bi in zip(c, B)) * gain_strength
@@ -159,10 +167,10 @@ PARAMS = {
     "star_hue_deg": 6.0, "star_hue_keep": 0.5, "star_chroma": 50.0, "star_chroma_var": 0.5,
     "star_contrast": 1.0, "star_L": 52.0, "star_clarity": 0.5,
     # artifact: bronze / ochre / stone-gold
-    "art_contrast": 1.55, "art_contrast_dark": 1.1, "art_floor": 17.0, "art_L": 43.0, "art_clarity": (0.7, 0.8, 0.6),
+    "art_contrast": 1.55, "art_contrast_dark": 1.1, "art_floor": 17.0, "art_L": 43.0, "art_clarity": (0.55, 0.8, 0.6),
     "art_ab_shadow": (3.0, 10.0), "art_ab_mid": (9.0, 30.0), "art_ab_high": (8.0, 46.0),
     "art_src_chroma_keep": 0.0,
-    "clarity": 0.35,
+    "clarity": 0.28,
 }
 
 
@@ -196,10 +204,11 @@ def render_frame(rgb, params, star_a, art_a, P, st=None, art_w=None):
     g = apply_global(rgb, params, star_a, art_a)
     g = global_clarity(g, np.clip(star_a + art_a, 0, 1), P["clarity"], w)
     out = g
-    if star_a.max() > 0:
-        gs = grade_starfish(rgb, star_a, P, st.get("star_mu"), st.get("star_cm"))   # regional looks start from
-        out = out * (1 - star_a[..., None]) + gs * star_a[..., None]                # SOURCE pixels: the bg-fitted
-    if art_a.max() > 0:                                                              # polynomial is invalid for them
+    if star_a.max() > 0:   # regional looks start from SOURCE pixels: the bg-fitted polynomial is invalid for them
+        from . import refine as R
+        gs = grade_starfish(rgb, star_a, P, st.get("star_mu"), st.get("star_cm"))
+        out = R.starfish_edge_pass(out, gs, star_a)
+    if art_a.max() > 0:
         ga = grade_artifact(rgb, art_a, P, w, st.get("art_Lm"))
         ab = art_a if art_w is None else art_a * (1 - P.get("art_shadow_mix", 0.9) * (1 - art_w))
         out = out * (1 - ab[..., None]) + ga * ab[..., None]
