@@ -21,6 +21,8 @@ sys.path.insert(0, str(REPO))
 from shades.config import Masking
 from shades.masking import _build_predictor
 
+def pts_given(a): return bool(a.pos or a.box)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", required=True)
@@ -65,6 +67,13 @@ def main():
     print("[sam] tracker cfg", {k: getattr(m, k, None) for k in ("hotstart_delay", "max_trk_keep_alive", "init_trk_keep_alive", "min_trk_keep_alive", "suppress_unmatched_only_within_hotstart")}, flush=True)
     sid = pred.handle_request({"type": "start_session", "resource_path": str(cdir)})["session_id"]
     lp = idx.index(a.prompt_frame)
+    # SAM 3.1 point/box prompts are "partial propagation": they are merged with an existing full (VG)
+    # propagation. So run the full text-prompted pass first (it may find nothing - fine), then refine.
+    if pts_given(a):
+        pred.handle_request({"type": "add_prompt", "session_id": sid, "frame_index": lp, "text": a.text or "fish"})
+        n = sum(1 for _ in pred.handle_stream_request({"type": "propagate_in_video", "session_id": sid,
+                                                       "propagation_direction": "both", "start_frame_index": lp}))
+        print(f"[sam] VG pre-pass over {n} frames {time.time()-t0:.0f}s", flush=True)
     req = {"type": "add_prompt", "session_id": sid, "frame_index": lp}
     pts, lab = [], []
     if a.box:  # box corners first (SAM prompt-encoder convention), then clicks

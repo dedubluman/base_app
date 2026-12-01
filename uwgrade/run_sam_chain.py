@@ -34,8 +34,12 @@ def derive_points(m, n_pos=4, n_neg=4):
     f = lambda L: [f"{int(x)},{int(y)}" for x, y in L]
     return f(pts), f(neg)
 
-def run(tag, start, end, prompt_frame, pos, neg):
-    cmd = [sys.executable, str(REPO / "uwgrade/sam_fish.py"), "--tag", tag, "--start", str(start), "--end", str(end),
+def bbox(m, pad=25):
+    ys, xs = np.nonzero(m)
+    return f"{max(xs.min()-pad,0)},{max(ys.min()-pad,0)},{min(xs.max()+pad,1079)},{min(ys.max()+pad,1919)}"
+
+def run(tag, start, end, prompt_frame, pos, neg, box):
+    cmd = [sys.executable, str(REPO / "uwgrade/sam_fish.py"), "--tag", tag, "--frames-dir", str(REPO / "work/frames_enh"), "--box", box, "--start", str(start), "--end", str(end),
            "--stride", str(STRIDE), "--prompt-frame", str(prompt_frame), "--pos", *pos, "--neg", *neg]
     with open(REPO / f"work/sam_{tag}.log", "w") as lf:
         subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, check=True)
@@ -46,14 +50,14 @@ def last_mask(tag, frame):
 if __name__ == "__main__":
     END = int(sys.argv[1]) if len(sys.argv) > 1 else 300
     # chunk 0: anchored on verified keyframe 56
-    run("c0", 0, CH, 56, ["150,945", "260,940", "380,950", "540,915"], ["250,1075", "300,830", "650,1010"])
+    run("c0", 0, CH, 56, ["545,915", "300,940", "60,955", "330,892", "415,1010", "400,1040"], ["420,1110", "350,1118", "300,830", "650,1010"], "0,880,610,1090")
     start, ci = CH - OV, 1
     prev_tag = "c0"
     while start < END:
         end = min(start + CH, END)
         anchor = start if (start % STRIDE == 0) else start + 1
-        pos, neg = derive_points(last_mask(prev_tag, anchor))
+        am = last_mask(prev_tag, anchor); pos, neg = derive_points(am)
         tag = f"c{ci}"; print("chunk", tag, start, end, "anchor", anchor, pos, neg, flush=True)
-        run(tag, start, end, anchor, pos, neg)
+        run(tag, start, end, anchor, pos, neg, bbox(am))
         prev_tag, ci, start = tag, ci + 1, end - OV
     print("CHAIN DONE", flush=True)
