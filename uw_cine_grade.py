@@ -355,6 +355,12 @@ def main():
     if a.only_parts:
         avail = [p for p in avail if p in a.only_parts.split(",")]
     masks = {p: np.stack([load_mask(p, stem, i, (H, W)) for i in range(n)]) for p in avail}
+    if "hair" in masks:   # reject implausible hair masks (e.g. SAM grabbing the whole head)
+        ar = masks["hair"].reshape(n, -1).sum(1).astype(np.float64)
+        med = np.median(ar[ar > 60]) if (ar > 60).any() else 0
+        bad = (ar < 60) | (ar > 2.2 * med) | (ar < 0.35 * med)
+        masks["hair"][bad] = 0
+        print(f"[grade] hair mask rejected on {int(bad.sum())} frames: {np.nonzero(bad)[0].tolist()[:30]}", flush=True)
     o = np.maximum.reduce([masks[k] for k in ("shorts", "watch", "stick", "hair") if k in masks])
     masks["skin"] = (masks["body"] & (1 - o)).astype(np.uint8)
     print("[grade] masks:", sorted(masks), flush=True)
