@@ -201,7 +201,13 @@ class Grader:
         gear = ramp(np.clip(Y * 1.3, 0, 1), GEAR_RAMP_Y, GEAR_RAMP_C)
         # ---------- compose with feathered mattes ----------
         body = blur(mm["body"], a.feather)
-        ws, wg = blur(mm["shorts"], 1.2), blur(np.maximum.reduce([mm["gear"], mm["watch"], mm["stick"]]), 1.2)
+        ws_raw = mm["shorts"]
+        # No SAM mask for the dive mask/snorkel (by request): dark equipment inside the
+        # diver silhouette is protected by luminance relative to the skin level instead.
+        med = max(float(self.sk_med[i]), 0.05)
+        dark = (1 - smoothstep(0.35 * med, 0.6 * med, Y)) * (1 - ws_raw)
+        ws = blur(mm["shorts"], 1.2)
+        wg = blur(np.maximum.reduce([mm["watch"], mm["stick"], blur(dark, 1.5) * mm["body"]]), 1.2)
         wk = np.clip(1 - ws - wg, 0, 1)
         subj = skin * wk[..., None] + sh * ws[..., None] + gear * wg[..., None]
         subj = subj / np.maximum(wk + ws + wg, 1e-3)[..., None]
@@ -241,13 +247,13 @@ def main():
     W, H = info["width"], info["height"]
     frames = list(decode(a.input, W, H))
     n = len(frames)
-    parts = ["body", "skin", "shorts", "gear", "watch", "stick"]
+    parts = ["body", "skin", "shorts", "watch", "stick"]
     masks = {}
     for p in parts:
         masks[p] = np.stack([load_mask(p, stem, i, (H, W)) for i in range(n)]).astype(np.float32) \
             if p != "skin" else None
     if masks["skin"] is None:
-        o = np.maximum.reduce([masks[k] for k in ("shorts", "gear", "watch", "stick")])
+        o = np.maximum.reduce([masks[k] for k in ("shorts", "watch", "stick")])
         masks["skin"] = np.clip(masks["body"] - o, 0, 1)
     print(f"[grade] {n} frames {W}x{H}", flush=True)
     G = Grader(frames, masks, a)
