@@ -222,8 +222,9 @@ class Grader:
         self.lo = tsmooth(np.array(lo), args.stat_sigma)
         self.hi = tsmooth(np.array(hi), args.stat_sigma)
         tmean = tsmooth(fill(tmean), args.stat_sigma)
-        g = np.clip(args.skin_target / np.maximum(tmean, 1e-3), 0.6, args.gain_max)
-        self.gain = (g / g[:, 1:2]).astype(np.float32)             # one global gain per frame
+        r = args.skin_target / np.maximum(tmean, 1e-3)
+        r = r / r[:, 1:2]                                           # colour ratio first (G = 1) ...
+        self.gain = np.clip(r, 0.7, args.gain_max).astype(np.float32)   # ... then limit; one global gain per frame
         tmed = []
         for i in range(n):
             tm = cv2.erode(masks["torso"][i], np.ones((5, 5), np.uint8)).astype(bool) & (head[i] == 0)
@@ -276,7 +277,10 @@ class Grader:
         water = 1 - (1 - water) * (1 - glow[..., None] * np.array([1, .94, .78], np.float32) * a.bloom)
 
         # ---------------- subject: ONE global correction for every pixel (face included) ----------------
-        sk = np.clip(F * self.gain[i], 0, 1)
+        # global white balance: full strength in the lights, fading out in deep shadow so that dark
+        # pixels (cap, mask, shadows) keep a neutral hue instead of being pushed red
+        fade = smoothstep(0.02, 0.22, YF)[..., None]
+        sk = np.clip(F * (1 + (self.gain[i] - 1) * fade), 0, 1)
         ys = luma(sk)
         kmap = np.full(ys.shape, self.k[i], np.float32)
         kw = np.zeros(ys.shape, np.float32); kps = np.zeros(ys.shape, np.float32)
@@ -346,9 +350,9 @@ def main():
     ap.add_argument("--skin-target", type=float, nargs=3, default=[0.80, 0.63, 0.54])
     ap.add_argument("--skin-mid", type=float, default=0.36)
     ap.add_argument("--skin-gamma", type=float, default=1.15)
-    ap.add_argument("--ramp-mix", type=float, default=0.30)
-    ap.add_argument("--gain-max", type=float, default=3.0)
-    ap.add_argument("--exp-max", type=float, default=1.7)
+    ap.add_argument("--ramp-mix", type=float, default=0.15)
+    ap.add_argument("--gain-max", type=float, default=3.6)
+    ap.add_argument("--exp-max", type=float, default=1.4)
     ap.add_argument("--gold", type=float, default=0.30)
     ap.add_argument("--hair-contrast", type=float, default=0.8)
     ap.add_argument("--hair-warm", type=float, default=0.25)
@@ -374,6 +378,10 @@ def main():
     med = np.median(ar[ar > 60]) if (ar > 60).any() else 0
     bad = (ar < 60) | (ar > 2.2 * med) | (ar < 0.35 * med)
     masks["hair"][bad] = 0
+    for i in range(n):                                   # keep only the main hair region (drop stray islands)
+        if masks["hair"][i].any():
+            cnt, lab, st, _ = cv2.connectedComponentsWithStats(masks["hair"][i], connectivity=8)
+            masks["hair"][i] = (lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
     print(f"[grade] masks: {sorted(masks)}; hair mask rejected on {int(bad.sum())} frames", flush=True)
     head = head_zones(masks, n)
     print(f"[grade] head zone area median {int(np.median(head.reshape(n, -1).sum(1)))} px", flush=True)
