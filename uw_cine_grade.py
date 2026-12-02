@@ -33,28 +33,30 @@ def hex2rgb(h: str) -> np.ndarray:
 # --- palette (gamma-encoded sRGB/Rec.709-ish 0..1) ---------------------------
 WATER_RAMP_Y = np.array([0.00, 0.10, 0.24, 0.40, 0.58, 0.76, 0.90, 1.00], np.float32)
 WATER_RAMP_C = np.stack([hex2rgb(h) for h in [
-    "#020B14",  # abyss
+    "#04121F",  # abyss (shadow detail kept)
     "#061D32",  # deep navy
     "#082B45",  # midnight blue
     "#075365",  # deep teal
     "#087F89",  # cinematic teal
     "#2DA9AD",  # luminous turquoise
-    "#48C5C4",  # surface cyan
-    "#CFF5EC",  # sun-lit surface
+    "#58CAC4",  # surface turquoise
+    "#E4F6E6",  # sun-lit surface
 ]])
 SKIN_RAMP_Y = np.array([0.00, 0.12, 0.30, 0.55, 0.80, 1.00], np.float32)
 SKIN_RAMP_C = np.stack([hex2rgb(h) for h in [
-    "#07141C",  # shadow, melts into the water
-    "#3A2B26",  # warm deep shadow
-    "#8E5F47",  # bronze shadow-mid
-    "#D49A72",  # approved natural bronze (mid)
-    "#F0C79A",  # warm highlight
-    "#FFE9C4",  # champagne gold highlight
+    "#08141B",  # shadow, melts into the water
+    "#33282A",  # deep shadow
+    "#85604F",  # brown shadow-mid
+    "#BD8B6C",  # natural warm brown (mid), less orange than #D49A72
+    "#E3BF9C",  # soft amber highlight
+    "#F8E6C8",  # champagne highlight
 ]])
 SHORTS_RAMP_Y = np.array([0.00, 0.20, 0.45, 0.75, 1.00], np.float32)
 SHORTS_RAMP_C = np.stack([hex2rgb(h) for h in [
-    "#030A18", "#0A2040", "#123A6E", "#2F65A0", "#8DB6DC",
+    "#040C1A", "#0A1D3A", "#102F58", "#244C7C", "#7FA3C9",
 ]])
+HAIR_RAMP_Y = np.array([0.0, 0.3, 0.65, 1.0], np.float32)
+HAIR_RAMP_C = np.stack([hex2rgb(h) for h in ["#04090F", "#16120F", "#40322A", "#8F7A62"]])
 GEAR_RAMP_Y = np.array([0.0, 0.25, 0.6, 1.0], np.float32)
 GEAR_RAMP_C = np.stack([hex2rgb(h) for h in [
     "#02070C", "#0B151D", "#2A3A45", "#8FA6B2",
@@ -98,8 +100,8 @@ def load_mask(part: str, stem: str, i: int, shape) -> np.ndarray:
     p = REPO / "masks" / f"{stem}__{part}" / "subject" / f"{i:05d}.png"
     m = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
     if m is None:
-        return np.zeros(shape, np.float32)
-    return (m > 127).astype(np.float32)
+        return np.zeros(shape, np.uint8)
+    return (m > 127).astype(np.uint8)
 
 
 # --- grading -----------------------------------------------------------------
@@ -111,9 +113,44 @@ def blur(x, s):
     return cv2.GaussianBlur(x, (0, 0), s)
 
 
+
+def guided(I, p, r, eps):
+    """He et al. guided filter (box-filter form); I, p float32 H x W."""
+    k = (2 * r + 1, 2 * r + 1)
+    bf = lambda x: cv2.boxFilter(x, -1, k, borderType=cv2.BORDER_REFLECT)
+    mI, mp = bf(I), bf(p)
+    a = (bf(I * p) - mI * mp) / (bf(I * I) - mI * mI + eps)
+    b = mp - a * mI
+    return bf(a) * I + bf(b)
+
+
+def extend(img, w, sigma, fill_sigma=40.0):
+    """Normalised convolution at 1/4 scale: spread the colours of img where
+    w ~ 1 into the places where w ~ 0 (colour extension used to
+    decontaminate edge pixels)."""
+    h, wd = w.shape
+    sm = (wd // 4, h // 4)
+    num = cv2.resize(img * w[..., None], sm, interpolation=cv2.INTER_AREA)
+    den = cv2.resize(w, sm, interpolation=cv2.INTER_AREA)
+    out = []
+    for sg in (sigma / 4, fill_sigma / 4):
+        n = cv2.GaussianBlur(num, (0, 0), sg)
+        d = cv2.GaussianBlur(den, (0, 0), sg)
+        out.append((n / (d[..., None] + 1e-5), d))
+    (r1, d1), (r2, d2) = out
+    t = np.clip(d1 / 0.08, 0, 1)[..., None]
+    r = r1 * t + r2 * (1 - t)
+    return cv2.resize(r, (wd, h), interpolation=cv2.INTER_LINEAR)
+
+
+def ell(px):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * px + 1, 2 * px + 1))
+
 class Grader:
     def __init__(self, frames, masks, args):
         self.a = args
+        self.debug = None
+        self.use = set(masks.keys())
         n = len(frames)
         H, W = frames[0].shape[:2]
         # ---- reframe: 16:9 window, vertical position follows the diver ----
@@ -153,6 +190,28 @@ class Grader:
                 ok = ~np.isnan(v)
                 v[:] = np.interp(idx, idx[ok], v[ok])
             return a
+        # per-region skin colour (face / torso / arms / legs / hands), smoothed over time
+        self.part_gain = {}
+        for part in ("face", "torso", "arms", "legs", "hands"):
+            if part not in masks:
+                continue
+            vals = []
+            for i in range(n):
+                m = cv2.erode((masks[part][i] > 0).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+                m &= masks["skin"][i] > 0
+                vals.append((frames[i][m].astype(np.float32) / 255).mean(0) if m.sum() > 400 else np.full(3, np.nan))
+            v = np.array(vals, np.float64)
+            if np.isnan(v).all():
+                continue
+            idx = np.arange(n)
+            for c in range(3):
+                ok = ~np.isnan(v[:, c]); v[:, c] = np.interp(idx, idx[ok], v[ok, c])
+            v = tsmooth(v, args.stat_sigma)
+            gains = []
+            for i in range(n):
+                gg = np.clip(args.skin_target / np.maximum(v[i], 1e-3), 0.6, args.gain_max)
+                gains.append((gg / gg[1]).astype(np.float32))
+            self.part_gain[part] = gains
         self.lo = tsmooth(np.array(lo), args.stat_sigma)
         self.hi = tsmooth(np.array(hi), args.stat_sigma)
         self.sk_mean = tsmooth(fill(sk_gain), args.stat_sigma)
@@ -161,61 +220,99 @@ class Grader:
     def frame(self, i, src, M):
         a = self.a
         y0 = int(round(self.y0[i])); ch = self.ch
-        crop = src[y0:y0 + ch]
-        f = cv2.resize(crop, (OUT_W, OUT_H), interpolation=cv2.INTER_LANCZOS4)
+        f = cv2.resize(src[y0:y0 + ch], (OUT_W, OUT_H), interpolation=cv2.INTER_LANCZOS4)
         f = np.clip(f.astype(np.float32) / 255, 0, 1)
-        mm = {k: cv2.resize(v[y0:y0 + ch], (OUT_W, OUT_H), interpolation=cv2.INTER_LINEAR)
-              for k, v in M.items()}
+        mm = {k: cv2.resize(v[y0:y0 + ch].astype(np.float32), (OUT_W, OUT_H),
+                            interpolation=cv2.INTER_LINEAR) for k, v in M.items() if k in self.use}
+        zero = np.zeros((OUT_H, OUT_W), np.float32)
+        get = lambda k: mm.get(k, zero)
         Y = luma(f)
-        # ---------- water ----------
-        yn = np.clip((Y - self.lo[i]) / max(self.hi[i] - self.lo[i], 0.05), 0, 1)
-        yn = yn ** a.water_gamma
+
+        # ---------------- alpha matte (edge-snapped) + colour decontamination ----------------
+        hard = (get("body") > 0.5).astype(np.uint8)
+        inner = cv2.erode(hard, ell(7)).astype(np.float32)
+        outer = 1 - cv2.dilate(hard, ell(7)).astype(np.float32)
+        al = np.clip(guided(Y, get("body"), a.matte_r, a.matte_eps), 0, 1)
+        al = smoothstep(0.12, 0.88, al)
+        alpha = np.where(inner > 0.5, 1.0, np.where(outer > 0.5, 0.0, al)).astype(np.float32)
+        # background colours extended under/into the subject, foreground colours extended outward
+        wB = (1 - cv2.dilate(hard, ell(5)).astype(np.float32))
+        B = extend(f, wB, 10.0)
+        dil = cv2.GaussianBlur(cv2.dilate(hard, ell(5)).astype(np.float32), (0, 0), 2.0)
+        Bsrc = f * (1 - dil[..., None]) + B * dil[..., None]
+        wF = cv2.erode(hard, ell(5)).astype(np.float32)
+        Fx = extend(f, wF, 5.0)
+        win = cv2.GaussianBlur(cv2.erode(hard, ell(4)).astype(np.float32), (0, 0), 2.5)
+        F = f * win[..., None] + Fx * (1 - win[..., None])
+        YF = luma(F)
+        YB = luma(Bsrc)
+
+        # ---------------- water ----------------
+        yn = np.clip((YB - self.lo[i]) / max(self.hi[i] - self.lo[i], 0.05), 0, 1) ** a.water_gamma
         water = ramp(yn, WATER_RAMP_Y, WATER_RAMP_C)
-        # sun rays / bloom: strengthen the streaks that already exist
         yb = blur(yn, 2.0) - blur(yn, 38.0)
         top = np.clip(1.15 - np.linspace(0, 1, OUT_H, dtype=np.float32), 0, 1)[:, None] ** 1.5
-        ray = np.clip(yb * 3.2, 0, 1) * top * (1 - mm["body"])
-        gold = np.array([1.0, 0.93, 0.72], np.float32)
+        ray = np.clip(yb * 3.0, 0, 1) * top
+        gold = np.array([1.0, 0.90, 0.66], np.float32)
         water = 1 - (1 - water) * (1 - ray[..., None] * gold * a.ray_gain)
-        glow = blur(np.clip(yn - 0.72, 0, 1) * (1 - blur(mm["body"], 25).clip(0, 1) ** 0.3), 28)
-        water = 1 - (1 - water) * (1 - glow[..., None] * np.array([1, .95, .8], np.float32) * a.bloom)
-        # ---------- skin ----------
-        g = np.clip(a.skin_target / np.maximum(self.sk_mean[i], 1e-3), 0.6, a.gain_max)
-        g = g / g[1] * 1.0
-        sk = np.clip(f * g, 0, 1)
+        glow = blur(np.clip(yn - 0.74, 0, 1), 28)
+        water = 1 - (1 - water) * (1 - glow[..., None] * np.array([1, .94, .78], np.float32) * a.bloom)
+
+        # ---------------- skin (per-region cast correction) ----------------
+        g_all = np.clip(a.skin_target / np.maximum(self.sk_mean[i], 1e-3), 0.6, a.gain_max)
+        g_all = g_all / g_all[1]
+        gmap = np.broadcast_to(g_all, F.shape).copy()
+        wsum = np.zeros((OUT_H, OUT_W), np.float32)
+        gp = np.zeros_like(F)
+        for part, gk in self.part_gain.items():
+            if part in mm and self.part_gain[part][i] is not None:
+                wp = blur(mm[part], 3.0)
+                gp += wp[..., None] * self.part_gain[part][i]
+                wsum += wp
+        if wsum.max() > 0:
+            wsum = np.clip(wsum, 0, 1)
+            gmap = gmap * (1 - wsum[..., None]) + (gp / np.maximum(wsum, 1e-3)[..., None]) * wsum[..., None]
+        sk = np.clip(F * gmap, 0, 1)
         ys = luma(sk)
-        k = np.clip(a.skin_mid / max(self.sk_med[i] * (luma(g * self.sk_mean[i]) / max(self.sk_mean[i].mean(), 1e-3)), 1e-3), 0.7, a.exp_max)
+        k = np.clip(a.skin_mid / max(self.sk_med[i] * (luma(g_all * self.sk_mean[i]) / max(self.sk_mean[i].mean(), 1e-3)), 1e-3), 0.7, a.exp_max)
         ys_n = np.clip(ys * k, 0, 1)
-        ys_n = 0.5 * ys_n + 0.5 * ys_n * ys_n * (3 - 2 * ys_n)      # gentle S-curve
-        local = ys_n - blur(ys_n, 10.0)          # existing caustics / texture
-        ys_n = np.clip(ys_n + a.caustic_boost * np.clip(local, 0, 0.12), 0, 1)
-        skin = ramp(ys_n ** a.skin_gamma, SKIN_RAMP_Y, SKIN_RAMP_C)
-        skin = 0.92 * skin + 0.08 * np.clip(sk * k, 0, 1)
-        skin = skin + (np.array([1.0, 0.70, 0.40], np.float32) * (smoothstep(0.03, 0.14, local) * a.gold)[..., None])
+        ys_n = 0.6 * ys_n + 0.4 * ys_n * ys_n * (3 - 2 * ys_n)
+        # existing caustics: band-pass of the footage's own light pattern
+        dog = blur(ys_n, 1.6) - blur(ys_n, 9.0)
+        caus = np.clip(dog, 0, 0.14)
+        ys_c = np.clip(ys_n + a.caustic_boost * caus, 0, 1)
+        skin = ramp(ys_c ** a.skin_gamma, SKIN_RAMP_Y, SKIN_RAMP_C)
+        skin = (1 - a.chroma_keep) * skin + a.chroma_keep * (sk * (ys_c / np.maximum(ys, 1e-3))[..., None]).clip(0, 1)
+        cg = np.array([1.0, 0.82, 0.55], np.float32)       # champagne gold
+        skin = 1 - (1 - skin) * (1 - (caus / 0.14)[..., None] ** 1.2 * cg * a.gold)
         skin = np.clip(skin, 0, 1)
-        # ---------- shorts / gear ----------
-        sh = ramp(np.clip(Y / max(np.percentile(Y[mm["shorts"] > .5], 60), 0.05) * 0.24, 0, 1)
-                  if (mm["shorts"] > .5).sum() > 500 else Y, SHORTS_RAMP_Y, SHORTS_RAMP_C)
-        gear = ramp(np.clip(Y * 1.3, 0, 1), GEAR_RAMP_Y, GEAR_RAMP_C)
-        # ---------- compose with feathered mattes ----------
-        body = blur(cv2.erode(mm["body"], np.ones((3, 3), np.uint8)), a.feather)
-        ws_raw = mm["shorts"]
-        # No SAM mask for the dive mask/snorkel (by request): dark equipment inside the
-        # diver silhouette is protected by luminance relative to the skin level instead.
-        bsel = mm["body"] > 0.5
-        ref = float(np.percentile(Y[bsel], 65)) if bsel.sum() > 2000 else 0.3
-        Yb = blur(Y, 1.0)
-        inner = cv2.erode(mm["body"], cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
-        dark = (1 - smoothstep(0.38 * ref, 0.62 * ref, Yb)) * (1 - ws_raw) * inner
-        ws = blur(mm["shorts"], 1.2)
-        wg = blur(np.maximum.reduce([mm["watch"], mm["stick"], blur(dark, 1.5)]), 1.2)
-        wk = np.clip(1 - ws - wg, 0, 1)
-        subj = skin * wk[..., None] + sh * ws[..., None] + gear * wg[..., None]
-        subj = subj / np.maximum(wk + ws + wg, 1e-3)[..., None]
-        out = water * (1 - body[..., None]) + subj * body[..., None]
-        # filmic shoulder + gentle contrast
-        t = 0.82
+
+        # ---------------- shorts / gear ----------------
+        shm = get("shorts")
+        if (shm > .5).sum() > 500:
+            sh = ramp(np.clip(YF / max(np.percentile(YF[shm > .5], 60), 0.05) * 0.24, 0, 1), SHORTS_RAMP_Y, SHORTS_RAMP_C)
+        else:
+            sh = ramp(np.clip(YF, 0, 1), SHORTS_RAMP_Y, SHORTS_RAMP_C)
+        gear = ramp(np.clip(YF * 1.3, 0, 1), GEAR_RAMP_Y, GEAR_RAMP_C)
+        ws = blur(shm, 1.2)
+        wh = blur(get("hair"), 1.0)
+        hairc = ramp(np.clip(YF * 1.2, 0, 1), HAIR_RAMP_Y, HAIR_RAMP_C)
+        bsel = hard > 0
+        ref = float(np.percentile(YF[bsel], 65)) if bsel.sum() > 2000 else 0.3
+        inn = cv2.erode(hard, ell(8)).astype(np.float32)
+        dark = (1 - smoothstep(0.38 * ref, 0.62 * ref, blur(YF, 1.0))) * (1 - shm) * inn \
+            if a.dark_gear_rule else zero
+        wg = blur(np.maximum.reduce([get("watch"), get("stick"), blur(dark, 1.5)]), 1.2)
+        wh = wh * (1 - wg)
+        wk = np.clip(1 - ws - wg - wh, 0, 1)
+        subj = skin * wk[..., None] + sh * ws[..., None] + gear * wg[..., None] + hairc * wh[..., None]
+        subj = subj / np.maximum(wk + ws + wg + wh, 1e-3)[..., None]
+
+        out = water * (1 - alpha[..., None]) + subj * alpha[..., None]
+        t = 0.84
         out = np.where(out > t, t + (1 - t) * (1 - np.exp(-(out - t) / (1 - t))), out)
+        if self.debug is not None:
+            self.debug[i] = alpha
         return out
 
 
@@ -228,17 +325,22 @@ def main():
     ap.add_argument("--static-crop", action="store_true")
     ap.add_argument("--pan-sigma", type=float, default=14)
     ap.add_argument("--stat-sigma", type=float, default=9)
-    ap.add_argument("--water-gamma", type=float, default=1.6)
-    ap.add_argument("--ray-gain", type=float, default=0.55)
-    ap.add_argument("--bloom", type=float, default=0.30)
-    ap.add_argument("--skin-target", type=float, nargs=3, default=[0.83, 0.60, 0.45])
+    ap.add_argument("--water-gamma", type=float, default=1.45)
+    ap.add_argument("--ray-gain", type=float, default=0.75)
+    ap.add_argument("--bloom", type=float, default=0.22)
+    ap.add_argument("--skin-target", type=float, nargs=3, default=[0.80, 0.62, 0.52])
     ap.add_argument("--skin-mid", type=float, default=0.36)
     ap.add_argument("--skin-gamma", type=float, default=1.15)
     ap.add_argument("--gain-max", type=float, default=3.0)
     ap.add_argument("--exp-max", type=float, default=1.7)
-    ap.add_argument("--caustic-boost", type=float, default=1.2)
-    ap.add_argument("--gold", type=float, default=0.18)
-    ap.add_argument("--feather", type=float, default=1.6)
+    ap.add_argument("--caustic-boost", type=float, default=1.0)
+    ap.add_argument("--gold", type=float, default=0.22)
+    ap.add_argument("--only-parts", default=None, help="comma list; restrict which masks are loaded")
+    ap.add_argument("--matte-r", type=int, default=5)
+    ap.add_argument("--matte-eps", type=float, default=2e-3)
+    ap.add_argument("--chroma-keep", type=float, default=0.30)
+    ap.add_argument("--no-dark-gear-rule", dest="dark_gear_rule", action="store_false",
+                    help="disable the luminance protection of dark equipment (mask/snorkel: no SAM mask by request)")
     a = ap.parse_args()
     a.skin_target = np.array(a.skin_target, np.float32)
     stem = a.input.stem
@@ -248,14 +350,14 @@ def main():
     W, H = info["width"], info["height"]
     frames = list(decode(a.input, W, H))
     n = len(frames)
-    parts = ["body", "skin", "shorts", "watch", "stick"]
-    masks = {}
-    for p in parts:
-        masks[p] = np.stack([load_mask(p, stem, i, (H, W)) for i in range(n)]).astype(np.float32) \
-            if p != "skin" else None
-    if masks["skin"] is None:
-        o = np.maximum.reduce([masks[k] for k in ("shorts", "watch", "stick")])
-        masks["skin"] = np.clip(masks["body"] - o, 0, 1)
+    avail = [p for p in ("body", "shorts", "watch", "stick", "hair", "face", "torso", "arms", "legs", "hands")
+             if (REPO / "masks" / f"{stem}__{p}" / "subject").exists()]
+    if a.only_parts:
+        avail = [p for p in avail if p in a.only_parts.split(",")]
+    masks = {p: np.stack([load_mask(p, stem, i, (H, W)) for i in range(n)]) for p in avail}
+    o = np.maximum.reduce([masks[k] for k in ("shorts", "watch", "stick", "hair") if k in masks])
+    masks["skin"] = (masks["body"] & (1 - o)).astype(np.uint8)
+    print("[grade] masks:", sorted(masks), flush=True)
     print(f"[grade] {n} frames {W}x{H}", flush=True)
     G = Grader(frames, masks, a)
     print("[grade] crop y0 range", G.y0.min(), G.y0.max(), "h", G.ch, flush=True)
