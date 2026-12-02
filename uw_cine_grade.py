@@ -53,7 +53,7 @@ SKIN_RAMP_C = np.stack([hex2rgb(h) for h in [
 ]])
 SHORTS_RAMP_Y = np.array([0.00, 0.20, 0.45, 0.75, 1.00], np.float32)
 SHORTS_RAMP_C = np.stack([hex2rgb(h) for h in [
-    "#030A18", "#0A2347", "#17407A", "#3A71B0", "#9FC4E4",
+    "#030A18", "#0A2040", "#123A6E", "#2F65A0", "#8DB6DC",
 ]])
 GEAR_RAMP_Y = np.array([0.0, 0.25, 0.6, 1.0], np.float32)
 GEAR_RAMP_C = np.stack([hex2rgb(h) for h in [
@@ -118,15 +118,12 @@ class Grader:
         H, W = frames[0].shape[:2]
         # ---- reframe: 16:9 window, vertical position follows the diver ----
         ch = int(round(W * 9 / 16))
-        cy = np.zeros(n)
+        top = np.zeros(n)
         for i in range(n):
             ys = np.nonzero(masks["body"][i].any(1))[0]
-            cy[i] = (ys.min() * 0.5 + ys.max() * 0.5) if len(ys) else H / 2
-            m = masks["body"][i]
-            if m.any():
-                cy[i] = 0.6 * np.nonzero(m)[0].mean() + 0.4 * cy[i]
-        cy = tsmooth(cy, args.pan_sigma)
-        y0 = np.clip(cy - ch / 2, 0, H - ch)
+            top[i] = ys.min() if len(ys) else 0
+        top = tsmooth(top, args.pan_sigma)
+        y0 = np.clip(top - 0.10 * ch, 0, H - ch)
         if args.static_crop:
             y0[:] = y0.mean()
         self.y0, self.ch, self.W = y0, ch, W
@@ -180,7 +177,7 @@ class Grader:
         ray = np.clip(yb * 3.2, 0, 1) * top * (1 - mm["body"])
         gold = np.array([1.0, 0.93, 0.72], np.float32)
         water = 1 - (1 - water) * (1 - ray[..., None] * gold * a.ray_gain)
-        glow = blur(np.clip(yn - 0.72, 0, 1), 28)
+        glow = blur(np.clip(yn - 0.72, 0, 1) * (1 - blur(mm["body"], 25).clip(0, 1) ** 0.3), 28)
         water = 1 - (1 - water) * (1 - glow[..., None] * np.array([1, .95, .8], np.float32) * a.bloom)
         # ---------- skin ----------
         g = np.clip(a.skin_target / np.maximum(self.sk_mean[i], 1e-3), 0.6, a.gain_max)
@@ -189,25 +186,29 @@ class Grader:
         ys = luma(sk)
         k = np.clip(a.skin_mid / max(self.sk_med[i] * (luma(g * self.sk_mean[i]) / max(self.sk_mean[i].mean(), 1e-3)), 1e-3), 0.7, a.exp_max)
         ys_n = np.clip(ys * k, 0, 1)
+        ys_n = 0.5 * ys_n + 0.5 * ys_n * ys_n * (3 - 2 * ys_n)      # gentle S-curve
         local = ys_n - blur(ys_n, 10.0)          # existing caustics / texture
-        ys_n = np.clip(ys_n + a.caustic_boost * np.maximum(local, 0), 0, 1)
+        ys_n = np.clip(ys_n + a.caustic_boost * np.clip(local, 0, 0.12), 0, 1)
         skin = ramp(ys_n ** a.skin_gamma, SKIN_RAMP_Y, SKIN_RAMP_C)
-        skin = 0.8 * skin + 0.2 * np.clip(sk * k, 0, 1)
-        skin = skin + (np.array([1.0, 0.78, 0.38], np.float32) * (smoothstep(0.03, 0.14, local) * a.gold)[..., None])
+        skin = 0.92 * skin + 0.08 * np.clip(sk * k, 0, 1)
+        skin = skin + (np.array([1.0, 0.70, 0.40], np.float32) * (smoothstep(0.03, 0.14, local) * a.gold)[..., None])
         skin = np.clip(skin, 0, 1)
         # ---------- shorts / gear ----------
-        sh = ramp(np.clip(Y / max(np.percentile(Y[mm["shorts"] > .5], 60), 0.05) * 0.42, 0, 1)
+        sh = ramp(np.clip(Y / max(np.percentile(Y[mm["shorts"] > .5], 60), 0.05) * 0.24, 0, 1)
                   if (mm["shorts"] > .5).sum() > 500 else Y, SHORTS_RAMP_Y, SHORTS_RAMP_C)
         gear = ramp(np.clip(Y * 1.3, 0, 1), GEAR_RAMP_Y, GEAR_RAMP_C)
         # ---------- compose with feathered mattes ----------
-        body = blur(mm["body"], a.feather)
+        body = blur(cv2.erode(mm["body"], np.ones((3, 3), np.uint8)), a.feather)
         ws_raw = mm["shorts"]
         # No SAM mask for the dive mask/snorkel (by request): dark equipment inside the
         # diver silhouette is protected by luminance relative to the skin level instead.
-        med = max(float(self.sk_med[i]), 0.05)
-        dark = (1 - smoothstep(0.35 * med, 0.6 * med, Y)) * (1 - ws_raw)
+        bsel = mm["body"] > 0.5
+        ref = float(np.percentile(Y[bsel], 65)) if bsel.sum() > 2000 else 0.3
+        Yb = blur(Y, 1.0)
+        inner = cv2.erode(mm["body"], cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
+        dark = (1 - smoothstep(0.38 * ref, 0.62 * ref, Yb)) * (1 - ws_raw) * inner
         ws = blur(mm["shorts"], 1.2)
-        wg = blur(np.maximum.reduce([mm["watch"], mm["stick"], blur(dark, 1.5) * mm["body"]]), 1.2)
+        wg = blur(np.maximum.reduce([mm["watch"], mm["stick"], blur(dark, 1.5)]), 1.2)
         wk = np.clip(1 - ws - wg, 0, 1)
         subj = skin * wk[..., None] + sh * ws[..., None] + gear * wg[..., None]
         subj = subj / np.maximum(wk + ws + wg, 1e-3)[..., None]
@@ -227,17 +228,17 @@ def main():
     ap.add_argument("--static-crop", action="store_true")
     ap.add_argument("--pan-sigma", type=float, default=14)
     ap.add_argument("--stat-sigma", type=float, default=9)
-    ap.add_argument("--water-gamma", type=float, default=1.35)
+    ap.add_argument("--water-gamma", type=float, default=1.6)
     ap.add_argument("--ray-gain", type=float, default=0.55)
     ap.add_argument("--bloom", type=float, default=0.30)
     ap.add_argument("--skin-target", type=float, nargs=3, default=[0.83, 0.60, 0.45])
-    ap.add_argument("--skin-mid", type=float, default=0.50)
-    ap.add_argument("--skin-gamma", type=float, default=1.0)
+    ap.add_argument("--skin-mid", type=float, default=0.36)
+    ap.add_argument("--skin-gamma", type=float, default=1.15)
     ap.add_argument("--gain-max", type=float, default=3.0)
-    ap.add_argument("--exp-max", type=float, default=2.2)
+    ap.add_argument("--exp-max", type=float, default=1.7)
     ap.add_argument("--caustic-boost", type=float, default=1.2)
     ap.add_argument("--gold", type=float, default=0.18)
-    ap.add_argument("--feather", type=float, default=1.3)
+    ap.add_argument("--feather", type=float, default=1.6)
     a = ap.parse_args()
     a.skin_target = np.array(a.skin_target, np.float32)
     stem = a.input.stem
@@ -260,7 +261,7 @@ def main():
     print("[grade] crop y0 range", G.y0.min(), G.y0.max(), "h", G.ch, flush=True)
     rng = range(n)
     if a.frames:
-        s, e = map(int, a.frames.split(":")); rng = range(s, e)
+        rng = [int(x) for x in a.frames.split(",")] if "," in a.frames else range(*map(int, a.frames.split(":")))
     enc = None
     if not a.frames:
         a.output.parent.mkdir(parents=True, exist_ok=True)
