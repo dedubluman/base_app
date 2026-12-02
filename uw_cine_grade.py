@@ -49,14 +49,14 @@ SKIN_RAMP_C = np.stack([hex2rgb(h) for h in [
     "#85604F",  # brown shadow-mid
     "#C28D6B",  # natural warm brown (mid), less orange than #D49A72
     "#E3BF9C",  # soft amber highlight
-    "#F8E6C8",  # champagne highlight
+    "#F0D8B6",  # champagne highlight
 ]])
 SHORTS_RAMP_Y = np.array([0.00, 0.20, 0.45, 0.75, 1.00], np.float32)
 SHORTS_RAMP_C = np.stack([hex2rgb(h) for h in [
     "#040C1A", "#0A1D3A", "#102F58", "#244C7C", "#7FA3C9",
 ]])
 HAIR_RAMP_Y = np.array([0.0, 0.3, 0.65, 1.0], np.float32)
-HAIR_RAMP_C = np.stack([hex2rgb(h) for h in ["#04090F", "#16120F", "#40322A", "#8F7A62"]])
+HAIR_RAMP_C = np.stack([hex2rgb(h) for h in ["#0B1218", "#2A211B", "#5C4636", "#A38B70"]])
 GEAR_RAMP_Y = np.array([0.0, 0.25, 0.6, 1.0], np.float32)
 GEAR_RAMP_C = np.stack([hex2rgb(h) for h in [
     "#02070C", "#0B151D", "#2A3A45", "#8FA6B2",
@@ -275,7 +275,23 @@ class Grader:
         sk = np.clip(F * gmap, 0, 1)
         ys = luma(sk)
         k = np.clip(a.skin_mid / max(self.sk_med[i] * (luma(g_all * self.sk_mean[i]) / max(self.sk_mean[i].mean(), 1e-3)), 1e-3), 0.7, a.exp_max)
-        ys_n = np.clip(ys * k, 0, 1)
+        kmap = np.full(ys.shape, k, np.float32)
+        kw = np.zeros(ys.shape, np.float32)
+        kp_sum = np.zeros(ys.shape, np.float32)
+        for part in ("face", "torso", "arms", "legs", "hands"):
+            if part not in mm:
+                continue
+            sel = mm[part] > 0.5
+            if sel.sum() < 800:
+                continue
+            kp = float(np.clip(a.skin_mid / max(float(np.median(ys[sel])), 1e-3), 0.5, 1.8))
+            wp = blur(mm[part], 4.0)
+            kp_sum += wp * kp
+            kw += wp
+        kw = np.clip(kw, 0, 1)
+        kmap = kmap * (1 - 0.85 * kw) + 0.85 * (kp_sum / np.maximum(kw, 1e-3)) * kw * (kw > 0)
+        ys_n = np.clip(ys * kmap, 0, 1)
+        ys_n = np.where(ys_n > 0.5, 0.5 + 0.40 * np.tanh((ys_n - 0.5) / 0.40), ys_n)   # highlight roll-off
         ys_n = 0.6 * ys_n + 0.4 * ys_n * ys_n * (3 - 2 * ys_n)
         # existing caustics: band-pass of the footage's own light pattern
         dog = blur(ys_n, 1.6) - blur(ys_n, 9.0)
@@ -295,8 +311,8 @@ class Grader:
             sh = ramp(np.clip(YF, 0, 1), SHORTS_RAMP_Y, SHORTS_RAMP_C)
         gear = ramp(np.clip(YF * 1.3, 0, 1), GEAR_RAMP_Y, GEAR_RAMP_C)
         ws = blur(shm, 1.2)
-        wh = blur(get("hair"), 1.0)
-        hairc = ramp(np.clip(YF * 1.2, 0, 1), HAIR_RAMP_Y, HAIR_RAMP_C)
+        wh = blur(get("hair"), 2.2) * 0.85
+        hairc = ramp(np.clip(YF * 1.6 + 0.04, 0, 1), HAIR_RAMP_Y, HAIR_RAMP_C)
         bsel = hard > 0
         ref = float(np.percentile(YF[bsel], 65)) if bsel.sum() > 2000 else 0.3
         inn = cv2.erode(hard, ell(8)).astype(np.float32)
