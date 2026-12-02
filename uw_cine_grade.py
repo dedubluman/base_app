@@ -47,7 +47,7 @@ SKIN_RAMP_C = np.stack([hex2rgb(h) for h in [
     "#08141B",  # shadow, melts into the water
     "#33282A",  # deep shadow
     "#85604F",  # brown shadow-mid
-    "#BD8B6C",  # natural warm brown (mid), less orange than #D49A72
+    "#C28D6B",  # natural warm brown (mid), less orange than #D49A72
     "#E3BF9C",  # soft amber highlight
     "#F8E6C8",  # champagne highlight
 ]])
@@ -334,11 +334,11 @@ def main():
     ap.add_argument("--gain-max", type=float, default=3.0)
     ap.add_argument("--exp-max", type=float, default=1.7)
     ap.add_argument("--caustic-boost", type=float, default=1.0)
-    ap.add_argument("--gold", type=float, default=0.22)
+    ap.add_argument("--gold", type=float, default=0.30)
     ap.add_argument("--only-parts", default=None, help="comma list; restrict which masks are loaded")
     ap.add_argument("--matte-r", type=int, default=5)
     ap.add_argument("--matte-eps", type=float, default=2e-3)
-    ap.add_argument("--chroma-keep", type=float, default=0.30)
+    ap.add_argument("--chroma-keep", type=float, default=0.08)
     ap.add_argument("--no-dark-gear-rule", dest="dark_gear_rule", action="store_false",
                     help="disable the luminance protection of dark equipment (mask/snorkel: no SAM mask by request)")
     a = ap.parse_args()
