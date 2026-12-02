@@ -46,6 +46,8 @@ def main() -> int:
                          "'person' mask leaves them out); kept if near the diver")
     ap.add_argument("--start", type=int, default=0, help="first frame (re-run a gap)")
     ap.add_argument("--end", type=int, default=None, help="last frame + 1")
+    ap.add_argument("--area-range", default=None,
+                    help="lo,hi px: ignore detections whose area lies outside (e.g. hair that grabbed the head)")
     ap.add_argument("--seed-prev", action="store_true",
                     help="if a class's text prompt finds nothing in a chunk, seed the "
                          "tracker from that class's existing mask on the chunk's first "
@@ -115,6 +117,10 @@ def main() -> int:
                     m = np.asarray(mm) > 0
                     if m.sum() < 60:
                         continue
+                    if a.area_range:
+                        lo_, hi_ = map(float, a.area_range.split(","))
+                        if not lo_ <= m.sum() <= hi_:
+                            continue
                     if name in a.free:
                         near = diver_mask(f, grow=201)
                         if (m & near).sum() / m.sum() > 0.8 and m.sum() > best_sc:
