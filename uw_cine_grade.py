@@ -56,7 +56,7 @@ SHORTS_RAMP_C = np.stack([hex2rgb(h) for h in [
     "#040C1A", "#0A1D3A", "#102F58", "#244C7C", "#7FA3C9",
 ]])
 HAIR_RAMP_Y = np.array([0.0, 0.3, 0.65, 1.0], np.float32)
-HAIR_RAMP_C = np.stack([hex2rgb(h) for h in ["#0B1218", "#2A211B", "#5C4636", "#A38B70"]])
+HAIR_RAMP_C = np.stack([hex2rgb(h) for h in ["#0B1218", "#25201D", "#4A3D34", "#857260"]])
 GEAR_RAMP_Y = np.array([0.0, 0.25, 0.6, 1.0], np.float32)
 GEAR_RAMP_C = np.stack([hex2rgb(h) for h in [
     "#02070C", "#0B151D", "#2A3A45", "#8FA6B2",
@@ -166,7 +166,7 @@ def shape_skin(c, a):
     top end. No mask, no local detail."""
     c = rolloff(c, a.skin_knee, a.skin_ymax)
     y = luma(c)[..., None]
-    s = (a.skin_sat * (0.62 + 0.38 * smoothstep(0.06, 0.42, y[..., 0])))[..., None]
+    s = (a.skin_sat * (0.84 + 0.16 * smoothstep(0.06, 0.42, y[..., 0])) * (1 - 0.30 * smoothstep(0.40, 0.72, y[..., 0])))[..., None]
     c = y + (c - y) * s
     w = (smoothstep(0.42, 0.78, y[..., 0]) * a.amber)[..., None]
     return np.clip(c * (1 + w * np.array([0.035, 0.0, -0.09], np.float32)), 0, 1)
@@ -264,6 +264,24 @@ class Grader:
         r = args.skin_target / np.maximum(tmean, 1e-3)
         r = r / r[:, 1:2]                                           # colour ratio first (G = 1) ...
         self.gain = np.clip(r, 0.7, args.gain_max).astype(np.float32)   # ... then limit; one global gain per frame
+        # per-region colour balance (torso / arms / hands / legs): each region is pulled to the same
+        # skin chromaticity, so a leg in a greener patch of water does not stay olive. Measured outside
+        # the head zone, smoothed in time; the face never takes part.
+        self.rel = {}
+        for part in ("torso", "arms", "hands", "legs", "rest"):
+            if part not in masks:
+                continue
+            pm = []
+            for i in range(n):
+                sel = cv2.erode(masks[part][i], np.ones((5, 5), np.uint8)).astype(bool) & (head[i] == 0)
+                pm.append(frames[i][sel].astype(np.float32).mean(0) / 255 if sel.sum() > 500 else np.full(3, np.nan, np.float32))
+            pm = np.array(pm)
+            if np.isnan(pm[:, 0]).all():
+                continue
+            pm = tsmooth(fill(pm), args.stat_sigma)
+            gp = args.skin_target / np.maximum(pm, 1e-3)
+            gp = np.clip(gp / gp[:, 1:2], 0.7, args.gain_max)
+            self.rel[part] = np.clip(gp / self.gain, 0.65, args.rel_max).astype(np.float32)
         tmed = []
         for i in range(n):
             tm = cv2.erode(masks["torso"][i], np.ones((5, 5), np.uint8)).astype(bool) & (head[i] == 0)
@@ -319,11 +337,31 @@ class Grader:
         # global white balance: full strength in the lights, fading out in deep shadow so that dark
         # pixels (cap, mask, shadows) keep a neutral hue instead of being pushed red
         fade = smoothstep(0.02, 0.22, YF)[..., None]
-        sk = np.clip(F * (1 + (self.gain[i] - 1) * fade), 0, 1)
+        gfac = np.ones(F.shape, np.float32)
+        wsum = np.zeros(F.shape[:2], np.float32)
+        for part, rel in self.rel.items():               # regional colour balance, never inside the head zone
+            if part not in mm:
+                continue
+            wp = blur(mm[part], 8.0) * (1 - Hs)
+            wp = np.minimum(wp, 1 - wsum)
+            gfac += wp[..., None] * (rel[i][None, None, :] - 1)
+            wsum += wp
+        # body regions keep the colour correction deeper into the shadows (a leg in shade must not stay
+        # olive); the head zone keeps the cautious fade (dark mask / cap pixels must not turn red)
+        fade_b = smoothstep(0.0, 0.07, YF)[..., None]
+        fade = fade + (fade_b - fade) * np.clip(wsum, 0, 1)[..., None]
+        # compression blocks live in the chroma: on the body (never in the head zone) the colour channels are
+        # smoothed edge-aware with the luminance as guide; luminance detail itself is untouched
+        wcs = np.clip(wsum, 0, 1)[..., None]
+        if a.chroma_smooth > 0:
+            Yf = luma(F)
+            chs = np.stack([guided(Yf, np.ascontiguousarray(F[..., c] - Yf), a.chroma_r, a.chroma_eps) for c in range(3)], -1)
+            F = F * (1 - a.chroma_smooth * wcs) + (Yf[..., None] + chs) * (a.chroma_smooth * wcs)
+        sk = np.clip(F * (1 + (self.gain[i] * gfac - 1) * fade), 0, 4)
         ys = luma(sk)
         kmap = np.full(ys.shape, self.k[i], np.float32)
         kw = np.zeros(ys.shape, np.float32); kps = np.zeros(ys.shape, np.float32)
-        for part in ("torso", "arms", "hands", "legs"):      # regional exposure, never inside the head zone
+        for part in ("torso", "arms", "hands", "legs", "rest"):      # regional exposure, never inside the head zone
             if part not in mm:
                 continue
             sel = (mm[part] > 0.5) & (Hs < 0.05)
@@ -335,7 +373,7 @@ class Grader:
         kw = np.clip(kw, 0, 1)
         kmap = kmap * (1 - 0.85 * kw) + 0.85 * (kps / np.maximum(kw, 1e-3)) * kw * (kw > 0)
         xt = tone(ys * kmap)
-        skg = np.clip(sk * np.minimum(xt / np.maximum(ys, 1e-3), 3.0)[..., None], 0, 1)
+        skg = np.clip(sk * np.minimum(xt / np.maximum(ys, 1e-3), 3.0)[..., None], 0, 4)
         skg = shape_skin(skg, a)                                  # global: face gets exactly this
         # ---- local enhancement (body only; weight is 0 inside the head zone) ----
         E = (1 - Hs)[..., None]
@@ -345,15 +383,34 @@ class Grader:
         xc = np.minimum(xt, cv2.morphologyEx(xt.astype(np.float32), cv2.MORPH_OPEN, ell(4)))
         dog = blur(xc, a.caus_s1) - blur(xc, a.caus_s2)
         caus = np.clip(dog / 0.09, 0, 1) ** 1.25
-        enh = (1 - a.ramp_mix) * skg + a.ramp_mix * ramp(np.clip(xt, 0, 1) ** a.skin_gamma, SKIN_RAMP_Y, SKIN_RAMP_C)
+        # where the footage carries almost no red (shade, depth) a bigger red gain only amplifies
+        # compression blocks; there the body takes its hue from a smooth luminance -> skin-tone ramp
+        # (shading kept, no new texture). The reliability field is blurred, so no blocks come through.
+        rg = blur(F[..., 0], 12.0) / np.maximum(blur(F[..., 1], 12.0), 0.02)
+        lowred = 1 - smoothstep(a.red_lo, a.red_hi, rg)
+        rm = np.clip(a.ramp_mix + (1 - a.ramp_mix) * a.lowred_mix * lowred * np.clip(wsum, 0, 1), 0, 1)
+        rc = ramp(np.clip(xt, 0, 1) ** a.skin_gamma, SKIN_RAMP_Y, SKIN_RAMP_C)
+        rc = np.clip(rc * np.minimum(xt / np.maximum(luma(rc), 1e-3), 2.5)[..., None], 0, 1)
+        enh = (1 - rm)[..., None] * skg + rm[..., None] * rc
         tint = np.array([1.0, 0.84, 0.58], np.float32)            # champagne gold
         enh = enh * (1 + caus[..., None] * a.gold * tint)
+        # dust / particles keep their place but no longer glare: pull back the bright specks (body only)
+        spk = np.clip(xt - cv2.morphologyEx(xt.astype(np.float32), cv2.MORPH_OPEN, ell(4)), 0, 1)
+        spk = blur(spk, 0.8)
+        enh = enh * (1 - a.speck * np.clip(spk / np.maximum(xt, 1e-3), 0, 0.6))[..., None]
+        dtl = np.clip(blur(xt, 1.2) - blur(xt, 7.0), -0.06, 0.06)     # mid-scale body contrast, small and capped
+        enh = enh * (1 + a.clarity * dtl / np.maximum(xt, 0.10))[..., None]
         enh = rolloff(np.clip(enh, 0, 1.5), a.skin_knee, a.skin_ymax)
         skin = np.clip(skg + E * (enh - skg), 0, 1)
 
         # ---------------- hair: its own mask, original colour kept ----------------
         Yg = luma(skg)
-        hb = Yg[..., None] + (skg - Yg[..., None]) * a.hair_sat   # keep the hair's own (darker, less red) colour
+        # hair: its own dark chestnut palette driven by the footage's luminance (shading and strand
+        # texture kept), blended with a little of the global balance so it sits in the same light
+        hr = ramp(np.clip(Yg * 1.7, 0, 1), HAIR_RAMP_Y, HAIR_RAMP_C)
+        hr = np.clip(hr * (Yg / np.maximum(luma(hr), 1e-3))[..., None], 0, 1)
+        hb = 0.9 * hr + 0.1 * (Yg[..., None] + (skg - Yg[..., None]) * a.hair_sat)
+        hb = Yg[..., None] + (hb - Yg[..., None]) * a.hair_chroma
         dl = blur(Yg, 1.0) - blur(Yg, 5.0)
         hairc = hb * (1 + a.hair_contrast * dl / np.maximum(Yg, 0.06))[..., None]
         hairc = np.clip(hairc + (np.clip(Yg - 0.30, 0, 1) * a.hair_warm)[..., None] * np.array([0.6, 0.35, 0.12], np.float32), 0, 1)
@@ -394,23 +451,34 @@ def main():
     ap.add_argument("--water-gamma", type=float, default=1.45)
     ap.add_argument("--ray-gain", type=float, default=0.75)
     ap.add_argument("--bloom", type=float, default=0.22)
-    ap.add_argument("--skin-target", type=float, nargs=3, default=[0.78, 0.63, 0.55])
-    ap.add_argument("--skin-knee", type=float, default=0.56)
-    ap.add_argument("--skin-ymax", type=float, default=0.86)
-    ap.add_argument("--skin-sat", type=float, default=0.80)
-    ap.add_argument("--amber", type=float, default=0.6)
+    ap.add_argument("--skin-target", type=float, nargs=3, default=[0.80, 0.62, 0.45])
+    ap.add_argument("--skin-knee", type=float, default=0.44)
+    ap.add_argument("--skin-ymax", type=float, default=0.72)
+    ap.add_argument("--skin-sat", type=float, default=0.86)
+    ap.add_argument("--amber", type=float, default=0.25)
+    ap.add_argument("--chroma-smooth", type=float, default=0.9)
+    ap.add_argument("--chroma-r", type=int, default=12)
+    ap.add_argument("--chroma-eps", type=float, default=3e-3)
+    ap.add_argument("--clarity", type=float, default=0.30, help="mid-scale contrast on the body (never the head zone)")
     ap.add_argument("--caus-s1", type=float, default=3.0)
     ap.add_argument("--caus-s2", type=float, default=16.0)
-    ap.add_argument("--hair-sat", type=float, default=0.65)
+    ap.add_argument("--hair-chroma", type=float, default=0.8)
+    ap.add_argument("--resume", action="store_true", help="with --frames: skip PNGs that already exist")
+    ap.add_argument("--hair-sat", type=float, default=0.5)
+    ap.add_argument("--speck", type=float, default=0.55, help="how much the brightest particle specks are pulled back on the body")
     ap.add_argument("--hair-dir", default="hair", help="mask folder suffix for the hair-only mask")
-    ap.add_argument("--skin-mid", type=float, default=0.36)
+    ap.add_argument("--skin-mid", type=float, default=0.28)
     ap.add_argument("--skin-gamma", type=float, default=1.15)
-    ap.add_argument("--ramp-mix", type=float, default=0.15)
+    ap.add_argument("--ramp-mix", type=float, default=0.12)
     ap.add_argument("--gain-max", type=float, default=3.6)
+    ap.add_argument("--red-lo", type=float, default=0.14)
+    ap.add_argument("--red-hi", type=float, default=0.40)
+    ap.add_argument("--lowred-mix", type=float, default=1.0)
+    ap.add_argument("--rel-max", type=float, default=1.6, help="max extra regional red gain (legs in shade)")
     ap.add_argument("--exp-max", type=float, default=1.4)
     ap.add_argument("--gold", type=float, default=0.20)
     ap.add_argument("--hair-contrast", type=float, default=0.5)
-    ap.add_argument("--hair-warm", type=float, default=0.12)
+    ap.add_argument("--hair-warm", type=float, default=0.06)
     ap.add_argument("--only-parts", default=None, help="comma list; restrict which masks are loaded")
     ap.add_argument("--matte-r", type=int, default=5)
     ap.add_argument("--matte-eps", type=float, default=2e-3)
@@ -439,8 +507,23 @@ def main():
     print(f"[grade] masks: {sorted(masks)}; hair mask rejected on {int(bad.sum())} frames", flush=True)
     head = head_zones(masks, n)
     print(f"[grade] head zone area median {int(np.median(head.reshape(n, -1).sum(1)))} px", flush=True)
+    # skin that no part mask claims (inner thigh, the 17 frames without a legs mask, slivers between parts):
+    # body minus every known part minus the head zone (and a margin around it). It gets the same regional
+    # colour balance as the parts, so nothing is left at the raw green-teal.
+    known = np.zeros_like(masks["body"])
+    for k in ("torso", "arms", "hands", "legs", "shorts", "stick", "watch", "hair"):
+        if k in masks:
+            known |= masks[k]
+    rest = np.zeros_like(masks["body"])
+    for i in range(n):
+        r = (masks["body"][i] & (1 - known[i]) & (1 - cv2.dilate(head[i], ell(12)))).astype(np.uint8)
+        rest[i] = cv2.morphologyEx(r, cv2.MORPH_OPEN, ell(2))
+    masks["rest"] = rest
     G = Grader(frames, masks, head, a)
     print("[grade] crop y0 range", round(float(G.y0.min())), round(float(G.y0.max())), "h", G.ch, flush=True)
+    (REPO / ".cache").mkdir(exist_ok=True)
+    (REPO / ".cache" / "reframe.json").write_text(json.dumps({"y0": [float(v) for v in G.y0], "ch": int(G.ch),
+                                                           "scale": OUT_W / W}))
     rng = range(n)
     if a.frames:
         rng = [int(x) for x in a.frames.split(",")] if "," in a.frames else range(*map(int, a.frames.split(":")))
@@ -456,6 +539,8 @@ def main():
              "-c:a", "copy", "-movflags", "+faststart", str(a.output)], stdin=subprocess.PIPE)
     rs = np.random.default_rng(1)
     for i in rng:
+        if a.resume and a.debug_dir and (a.debug_dir / f"{i:05d}.png").exists():
+            continue
         out = G.frame(i, frames[i], {k: masks[k][i] for k in masks})
         out = out + (rs.random(out.shape[:2] + (1,), dtype=np.float32) - rs.random(out.shape[:2] + (1,), dtype=np.float32)) / 255
         u8 = np.clip(out * 255 + 0.5, 0, 255).astype(np.uint8)
