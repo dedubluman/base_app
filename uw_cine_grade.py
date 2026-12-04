@@ -340,7 +340,7 @@ class Grader:
         gfac = np.ones(F.shape, np.float32)
         wsum = np.zeros(F.shape[:2], np.float32)
         for part, rel in self.rel.items():               # regional colour balance, never inside the head zone
-            if part not in mm:
+            if part not in mm or a.no_local:
                 continue
             wp = blur(mm[part], 8.0) * (1 - Hs)
             wp = np.minimum(wp, 1 - wsum)
@@ -362,7 +362,7 @@ class Grader:
         kmap = np.full(ys.shape, self.k[i], np.float32)
         kw = np.zeros(ys.shape, np.float32); kps = np.zeros(ys.shape, np.float32)
         for part in ("torso", "arms", "hands", "legs", "rest"):      # regional exposure, never inside the head zone
-            if part not in mm:
+            if part not in mm or a.no_local:
                 continue
             sel = (mm[part] > 0.5) & (Hs < 0.05)
             if sel.sum() < 800:
@@ -401,6 +401,8 @@ class Grader:
         dtl = np.clip(blur(xt, 1.2) - blur(xt, 7.0), -0.06, 0.06)     # mid-scale body contrast, small and capped
         enh = enh * (1 + a.clarity * dtl / np.maximum(xt, 0.10))[..., None]
         enh = rolloff(np.clip(enh, 0, 1.5), a.skin_knee, a.skin_ymax)
+        if a.no_local:                                            # validation mode: the global transform only
+            E = E * 0
         skin = np.clip(skg + E * (enh - skg), 0, 1)
 
         # ---------------- hair: its own mask, original colour kept ----------------
@@ -427,6 +429,8 @@ class Grader:
         ws = blur(shm, 1.2)
         wg = blur(np.maximum(get("watch"), get("stick")), 1.2) * (1 - Hs)
         wh = wh * (1 - wg)
+        if a.no_local:
+            ws, wg, wh = ws * 0, wg * 0, wh * 0
         wk = np.clip(1 - ws - wg - wh, 0, 1)
         subj = skin * wk[..., None] + sh * ws[..., None] + gear * wg[..., None] + hairc * wh[..., None]
         subj = subj / np.maximum(wk + ws + wg + wh, 1e-3)[..., None]
@@ -463,6 +467,7 @@ def main():
     ap.add_argument("--caus-s1", type=float, default=3.0)
     ap.add_argument("--caus-s2", type=float, default=16.0)
     ap.add_argument("--hair-chroma", type=float, default=0.8)
+    ap.add_argument("--no-local", action="store_true", help="validation: global transform only, every local/mask-driven edit off")
     ap.add_argument("--resume", action="store_true", help="with --frames: skip PNGs that already exist")
     ap.add_argument("--hair-sat", type=float, default=0.5)
     ap.add_argument("--speck", type=float, default=0.55, help="how much the brightest particle specks are pulled back on the body")
@@ -519,6 +524,9 @@ def main():
         r = (masks["body"][i] & (1 - known[i]) & (1 - cv2.dilate(head[i], ell(12)))).astype(np.uint8)
         rest[i] = cv2.morphologyEx(r, cv2.MORPH_OPEN, ell(2))
     masks["rest"] = rest
+    zd = REPO / ".cache" / "head_zone_v4"; zd.mkdir(parents=True, exist_ok=True)
+    for i in range(n):
+        cv2.imwrite(str(zd / f"{i:05d}.png"), head[i] * 255)
     G = Grader(frames, masks, head, a)
     print("[grade] crop y0 range", round(float(G.y0.min())), round(float(G.y0.max())), "h", G.ch, flush=True)
     (REPO / ".cache").mkdir(exist_ok=True)
