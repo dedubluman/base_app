@@ -153,6 +153,45 @@ def tone(x):
     return 0.6 * x + 0.4 * x * x * (3 - 2 * x)
 
 
+def rolloff(c, knee, ymax):
+    """Soft highlight shoulder on luminance only (hue and ratios kept)."""
+    y = luma(c)
+    y2 = np.where(y > knee, knee + (ymax - knee) * (1 - np.exp(-(y - knee) / max(ymax - knee, 1e-3))), y)
+    return c * (y2 / np.maximum(y, 1e-3))[..., None]
+
+
+def shape_skin(c, a):
+    """Global skin look, applied to EVERY subject pixel (face included): highlight
+    roll-off, less chroma in the shadows (no flat orange), a small amber lift in the
+    top end. No mask, no local detail."""
+    c = rolloff(c, a.skin_knee, a.skin_ymax)
+    y = luma(c)[..., None]
+    s = (a.skin_sat * (0.62 + 0.38 * smoothstep(0.06, 0.42, y[..., 0])))[..., None]
+    c = y + (c - y) * s
+    w = (smoothstep(0.42, 0.78, y[..., 0]) * a.amber)[..., None]
+    return np.clip(c * (1 + w * np.array([0.035, 0.0, -0.09], np.float32)), 0, 1)
+
+
+def clean_hair(h):
+    """Conservative hair-only mask: thin attachments (mask strap / buckle) are opened away, only the main
+    hair region is kept, the edge is pulled in by 1 px (never dilated) and a 3-frame majority vote
+    removes flicker. Nothing here can grow the mask towards the face."""
+    out = np.zeros_like(h)
+    for i in range(len(h)):
+        m = cv2.morphologyEx(h[i], cv2.MORPH_OPEN, ell(3))
+        if m.any():
+            cnt, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+            m = (lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
+            m = cv2.erode(m, ell(1))
+        out[i] = m
+    v = out.astype(np.int16)
+    vote = np.zeros_like(v)
+    for i in range(len(v)):
+        lo, hi = max(0, i - 1), min(len(v) - 1, i + 1)
+        vote[i] = (v[lo] + v[i] + v[hi]) >= 2
+    return vote.astype(np.uint8)
+
+
 def head_zones(masks, n):
     """Face protection WITHOUT a face mask: the head zone is whatever part of the
     diver is not claimed by a confident SAM part mask (torso, arms, hands, legs,
@@ -297,21 +336,29 @@ class Grader:
         kmap = kmap * (1 - 0.85 * kw) + 0.85 * (kps / np.maximum(kw, 1e-3)) * kw * (kw > 0)
         xt = tone(ys * kmap)
         skg = np.clip(sk * np.minimum(xt / np.maximum(ys, 1e-3), 3.0)[..., None], 0, 1)
+        skg = shape_skin(skg, a)                                  # global: face gets exactly this
         # ---- local enhancement (body only; weight is 0 inside the head zone) ----
         E = (1 - Hs)[..., None]
-        dog = blur(xt, 1.6) - blur(xt, 9.0)                      # the footage's own caustic pattern
-        caus = np.clip(dog, 0, 0.14)
+        # caustics: band-pass of the footage's OWN light pattern (broad bands, not specks).
+        # Dust / particles (bright blobs < ~9 px) are removed from the driver signal first
+        # so they are never amplified; the original pixels (particles included) stay in skg.
+        xc = np.minimum(xt, cv2.morphologyEx(xt.astype(np.float32), cv2.MORPH_OPEN, ell(4)))
+        dog = blur(xc, a.caus_s1) - blur(xc, a.caus_s2)
+        caus = np.clip(dog / 0.09, 0, 1) ** 1.25
         enh = (1 - a.ramp_mix) * skg + a.ramp_mix * ramp(np.clip(xt, 0, 1) ** a.skin_gamma, SKIN_RAMP_Y, SKIN_RAMP_C)
-        cg = np.array([1.0, 0.82, 0.55], np.float32)
-        enh = 1 - (1 - enh) * (1 - ((caus / 0.14) ** 1.2)[..., None] * cg * a.gold)
+        tint = np.array([1.0, 0.84, 0.58], np.float32)            # champagne gold
+        enh = enh * (1 + caus[..., None] * a.gold * tint)
+        enh = rolloff(np.clip(enh, 0, 1.5), a.skin_knee, a.skin_ymax)
         skin = np.clip(skg + E * (enh - skg), 0, 1)
 
         # ---------------- hair: its own mask, original colour kept ----------------
         Yg = luma(skg)
+        hb = Yg[..., None] + (skg - Yg[..., None]) * a.hair_sat   # keep the hair's own (darker, less red) colour
         dl = blur(Yg, 1.0) - blur(Yg, 5.0)
-        hairc = skg * (1 + a.hair_contrast * dl / np.maximum(Yg, 0.06))[..., None]
+        hairc = hb * (1 + a.hair_contrast * dl / np.maximum(Yg, 0.06))[..., None]
         hairc = np.clip(hairc + (np.clip(Yg - 0.30, 0, 1) * a.hair_warm)[..., None] * np.array([0.6, 0.35, 0.12], np.float32), 0, 1)
-        wh = blur(get("hair"), 1.5) * (1 - Hc)
+        Hh = blur(cv2.dilate((h0 > 0.5).astype(np.uint8), ell(4)).astype(np.float32), 2.0)   # hairline guard
+        wh = blur(get("hair"), 1.5) * (1 - np.maximum(Hc, Hh))
 
         # ---------------- shorts / gear ----------------
         shm = get("shorts")
@@ -338,7 +385,7 @@ class Grader:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", type=Path, default=REPO / "inputs/diver.mov")
-    ap.add_argument("--output", type=Path, default=REPO / "output/diver_cinematic_1080p_v3.mp4")
+    ap.add_argument("--output", type=Path, default=REPO / "output/diver_cinematic_1080p_v4.mp4")
     ap.add_argument("--frames", default=None, help="a:b or i,j,k debug frames (no encode, writes PNGs)")
     ap.add_argument("--debug-dir", type=Path, default=None)
     ap.add_argument("--static-crop", action="store_true")
@@ -347,15 +394,23 @@ def main():
     ap.add_argument("--water-gamma", type=float, default=1.45)
     ap.add_argument("--ray-gain", type=float, default=0.75)
     ap.add_argument("--bloom", type=float, default=0.22)
-    ap.add_argument("--skin-target", type=float, nargs=3, default=[0.80, 0.63, 0.54])
+    ap.add_argument("--skin-target", type=float, nargs=3, default=[0.78, 0.63, 0.55])
+    ap.add_argument("--skin-knee", type=float, default=0.56)
+    ap.add_argument("--skin-ymax", type=float, default=0.86)
+    ap.add_argument("--skin-sat", type=float, default=0.80)
+    ap.add_argument("--amber", type=float, default=0.6)
+    ap.add_argument("--caus-s1", type=float, default=3.0)
+    ap.add_argument("--caus-s2", type=float, default=16.0)
+    ap.add_argument("--hair-sat", type=float, default=0.65)
+    ap.add_argument("--hair-dir", default="hair", help="mask folder suffix for the hair-only mask")
     ap.add_argument("--skin-mid", type=float, default=0.36)
     ap.add_argument("--skin-gamma", type=float, default=1.15)
     ap.add_argument("--ramp-mix", type=float, default=0.15)
     ap.add_argument("--gain-max", type=float, default=3.6)
     ap.add_argument("--exp-max", type=float, default=1.4)
-    ap.add_argument("--gold", type=float, default=0.30)
-    ap.add_argument("--hair-contrast", type=float, default=0.8)
-    ap.add_argument("--hair-warm", type=float, default=0.25)
+    ap.add_argument("--gold", type=float, default=0.20)
+    ap.add_argument("--hair-contrast", type=float, default=0.5)
+    ap.add_argument("--hair-warm", type=float, default=0.12)
     ap.add_argument("--only-parts", default=None, help="comma list; restrict which masks are loaded")
     ap.add_argument("--matte-r", type=int, default=5)
     ap.add_argument("--matte-eps", type=float, default=2e-3)
@@ -374,14 +429,13 @@ def main():
     if a.only_parts:
         avail = [p for p in avail if p in a.only_parts.split(",")]
     masks = {p: np.stack([load_mask(p, stem, i, (H, W)) for i in range(n)]) for p in avail}
+    if a.hair_dir != "hair":                              # head-crop SAM pass (see diver_head_crop.py)
+        masks["hair"] = np.stack([load_mask(a.hair_dir, stem, i, (H, W)) for i in range(n)])
+    masks["hair"] = clean_hair(masks["hair"])
     ar = masks["hair"].reshape(n, -1).sum(1).astype(np.float64)       # implausible hair masks are dropped
     med = np.median(ar[ar > 60]) if (ar > 60).any() else 0
     bad = (ar < 60) | (ar > 2.2 * med) | (ar < 0.35 * med)
     masks["hair"][bad] = 0
-    for i in range(n):                                   # keep only the main hair region (drop stray islands)
-        if masks["hair"][i].any():
-            cnt, lab, st, _ = cv2.connectedComponentsWithStats(masks["hair"][i], connectivity=8)
-            masks["hair"][i] = (lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
     print(f"[grade] masks: {sorted(masks)}; hair mask rejected on {int(bad.sum())} frames", flush=True)
     head = head_zones(masks, n)
     print(f"[grade] head zone area median {int(np.median(head.reshape(n, -1).sum(1)))} px", flush=True)
