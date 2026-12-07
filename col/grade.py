@@ -1,72 +1,61 @@
-"""Cinematic underwater-archaeology grade. Pure deterministic per-pixel maths (no generative
-content): fixed global parameters -> no exposure pumping; SAM column mask only for the
-selective column grade. Input/outputs: float32 RGB 0..1 (gamma encoded, BT.709)."""
+"""Cinematic underwater-archaeology grade, matched to the supplied reference photograph.
+Pure deterministic per-pixel maths (no generative content). Fixed global parameters -> no exposure
+pumping. SAM 3.1 masks (column / terracotta objects) drive the selective grades only.
+Input/outputs: float32 RGB 0..1, gamma encoded."""
 import numpy as np, cv2
 from scipy.interpolate import PchipInterpolator
 
 LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
 P = dict(
-    # source luma -> graded luma (PCHIP). deep water darker than seabed, no clipping at either end
-    curve=[(0.0, 0.0), (0.33, 0.02), (0.38, 0.055), (0.42, 0.105), (0.48, 0.175), (0.56, 0.265),
-           (0.64, 0.385), (0.72, 0.53), (0.80, 0.655), (0.90, 0.83), (1.0, 1.0)],
-    # colour balance gains (R,G,B) at top-of-frame (deep water) and bottom (sunlit seabed)
-    gain_top=(0.38, 0.92, 1.08), gain_bot=(0.98, 1.06, 0.74),
-    sat=0.88,                    # global chroma scale after balance
-    col_amount=0.62,             # strength of bronze gradient-map on the column
-    col_local=0.55,              # local-contrast boost inside column
-    clarity=0.45, clarity_sigma=18,   # restrained global local-contrast (luma only)
-    sep=0.06,                    # subtle background darkening around the column
+    # background colour/brightness: gains (R,G,B) from far water (frame top) to sunlit seabed (bottom).
+    # Fitted so source means (27,134,162)/(42,182,200) land on the reference's turquoise (10,140,145)/(3,117,122).
+    gain_top=(0.40, 1.04, 0.90), gain_bot=(0.10, 0.66, 0.62), grad_pow=1.0,
+    # contrast S-curve on the graded luminance (pivot ~0.38)
+    curve=[(0.0, 0.0), (0.10, 0.065), (0.22, 0.17), (0.36, 0.34), (0.48, 0.50), (0.62, 0.66), (0.80, 0.84), (1.0, 1.0)],
+    sat=1.0,
+    clarity=0.50, clarity_sigma=18,
+    col_amount=0.78, col_local=0.60, terr_amount=0.70, terr_local=0.45,
+    sep=0.05,
 )
-_CURVE = None
-def curve_lut(p=P):
-    global _CURVE
-    xs, ys = zip(*p["curve"]); f = PchipInterpolator(xs, ys)
-    _CURVE = f(np.linspace(0, 1, 4097)).astype(np.float32); return _CURVE
-
-def apply_curve(y):
-    if _CURVE is None: curve_lut()
-    return np.interp(y, np.linspace(0, 1, 4097), _CURVE).astype(np.float32)
-
+_X = np.linspace(0, 1, 4097)
+def _lut(pts): xs, ys = zip(*pts); return PchipInterpolator(xs, ys)(_X).astype(np.float32)
+CURVE = _lut(P["curve"])
+def apply_curve(y): return np.interp(y, _X, CURVE).astype(np.float32)
 def smooth(t): return t * t * (3 - 2 * t)
 
-# bronze / olive gradient map for the column (luma 0..1 of the graded column -> RGB)
-BRONZE = [(0.00, (0.035, 0.060, 0.045)), (0.18, (0.085, 0.115, 0.075)), (0.38, (0.300, 0.270, 0.140)),
-          (0.60, (0.520, 0.430, 0.220)), (0.80, (0.760, 0.640, 0.380)), (1.00, (0.930, 0.850, 0.620))]
-def bronze_map(y):
-    xs = [b[0] for b in BRONZE]; out = np.empty(y.shape + (3,), np.float32)
-    for c in range(3): out[..., c] = np.interp(y, xs, [b[1][c] for b in BRONZE])
+def gmap(y, table):
+    xs = [t[0] for t in table]; out = np.empty(y.shape + (3,), np.float32)
+    for c in range(3): out[..., c] = np.interp(y, xs, [t[1][c] / 255.0 for t in table])
     return out
 
-def grade(rgb, alpha=None, p=P, dist=None):
+# column: source luma -> aged stone / patina (base+shaft dark teal-green & olive, ochre encrustation, cream capital)
+COLUMN = [(0.30, (6, 38, 32)), (0.40, (14, 62, 46)), (0.47, (30, 84, 56)), (0.53, (66, 98, 62)),
+          (0.59, (122, 116, 70)), (0.66, (186, 168, 104)), (0.74, (232, 216, 156)), (0.86, (252, 240, 192))]
+# terracotta fragments / amphorae: weathered bronze-brown
+TERRA = [(0.28, (30, 26, 14)), (0.38, (56, 44, 22)), (0.46, (92, 76, 44)), (0.54, (122, 104, 68)), (0.64, (150, 130, 90))]
+
+def grade(rgb, alphas=None, p=P):
     h, w, _ = rgb.shape
-    y = rgb @ LUMA
-    y2 = apply_curve(y)
-    ratio = y2 / np.maximum(y, 1e-4)
-    out = rgb * ratio[..., None]
-    # depth-dependent colour balance, luminance preserved
     t = smooth(np.linspace(0, 1, h, dtype=np.float32))[:, None, None]
     g = np.array(p["gain_top"], np.float32) * (1 - t) + np.array(p["gain_bot"], np.float32) * t
-    out = out * g
-    y3 = out @ LUMA
-    out = out * (y2 / np.maximum(y3, 1e-4))[..., None]
-    # chroma scale around luma
-    out = y2[..., None] + (out - y2[..., None]) * p["sat"]
-    # restrained local contrast on luma (large radius: no halos / noise gain)
-    yb = cv2.GaussianBlur(y2, (0, 0), p["clarity_sigma"] * h / 1920.0 + 1e-3)
-    gain = 1 + p["clarity"] * np.clip((y2 - yb) / np.maximum(yb, 0.05), -0.6, 0.6)
-    out = out * gain[..., None]
-    if alpha is not None:
-        a = alpha[..., None]
-        # background separation: slight darkening in a wide halo (never touches the column)
-        if dist is not None:
-            out = out * (1 - p["sep"] * dist[..., None] * (1 - a))
-        # selective column grade: bronze gradient map keyed on the graded luma, original texture kept
-        yc = out @ LUMA
-        # local contrast inside the column (unsharp on luma, radius ~ fluting scale)
-        blur = cv2.GaussianBlur(yc, (0, 0), 6)
-        yl = np.clip(yc + p["col_local"] * (yc - blur), 0, 1)
-        gm = bronze_map(np.clip(yl * 1.35, 0, 1))
-        # keep a little of the original chroma variation so it does not look painted
-        col = (1 - p["col_amount"]) * (out * (yl / np.maximum(yc, 1e-4))[..., None]) + p["col_amount"] * gm
-        out = out * (1 - a) + col * a
+    bg = rgb * g
+    yb = bg @ LUMA
+    y2 = apply_curve(yb)
+    bg = bg * (y2 / np.maximum(yb, 1e-4))[..., None]
+    bg = y2[..., None] + (bg - y2[..., None]) * p["sat"]
+    # restrained local contrast (large radius: no halos, no noise gain)
+    yblur = cv2.GaussianBlur(y2, (0, 0), p["clarity_sigma"] * h / 1920.0 + 1e-3)
+    bg = bg * (1 + p["clarity"] * np.clip((y2 - yblur) / np.maximum(yblur, 0.05), -0.6, 0.6))[..., None]
+    out = bg
+    if alphas:
+        ys = rgb @ LUMA                                    # source luma drives the gradient maps
+        def sel(a, table, amount, local):
+            blur = cv2.GaussianBlur(ys, (0, 0), 5 * h / 1920.0 + 1e-3)
+            yl = np.clip(ys + local * (ys - blur), 0, 1)    # fluting / grain detail preserved and boosted
+            return (1 - amount) * out + amount * gmap(yl, table)
+        ac = alphas.get("column"); at = alphas.get("terra")
+        if ac is not None:
+            out = out * (1 - ac[..., None]) + sel(ac, COLUMN, p["col_amount"], p["col_local"]) * ac[..., None]
+        if at is not None:
+            out = out * (1 - at[..., None]) + sel(at, TERRA, p["terr_amount"], p["terr_local"]) * at[..., None]
     return np.clip(out, 0, 1)
