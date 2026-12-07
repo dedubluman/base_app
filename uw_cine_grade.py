@@ -227,7 +227,7 @@ class Grader:
         n = len(frames)
         H, W = frames[0].shape[:2]
         # ---- reframe: 16:9 window, vertical position follows the diver ----
-        ch = int(round(W * 9 / 16))
+        ch = int(round(W * 9 / 16)) if not args.native else H      # native: the whole source frame, no crop
         top = np.zeros(n)
         for i in range(n):
             ys = np.nonzero(masks["body"][i].any(1))[0]
@@ -236,6 +236,8 @@ class Grader:
         y0 = np.clip(top - 0.10 * ch, 0, H - ch)
         if args.static_crop:
             y0[:] = y0.mean()
+        if args.native:
+            y0[:] = 0
         self.y0, self.ch, self.W = y0, ch, W
 
         def fill(v):
@@ -326,7 +328,11 @@ class Grader:
         yn = np.clip((YB - self.lo[i]) / max(self.hi[i] - self.lo[i], 0.05), 0, 1) ** a.water_gamma
         water = ramp(yn, WATER_RAMP_Y, WATER_RAMP_C)
         yb = blur(yn, 2.0) - blur(yn, 38.0)
-        top = np.clip(1.15 - np.linspace(0, 1, OUT_H, dtype=np.float32), 0, 1)[:, None] ** 1.5
+        if a.native:        # full-height frame: the surface light gradient keeps the 1080p pixel scale
+            tt = np.arange(OUT_H, dtype=np.float32) / (OUT_W * 9 / 16)
+        else:
+            tt = np.linspace(0, 1, OUT_H, dtype=np.float32)
+        top = np.clip(1.15 - tt, 0, 1)[:, None] ** 1.5
         ray = np.clip(yb * 3.0, 0, 1) * top
         gold = np.array([1.0, 0.90, 0.66], np.float32)
         water = 1 - (1 - water) * (1 - ray[..., None] * gold * a.ray_gain)
@@ -485,6 +491,9 @@ def main():
     ap.add_argument("--hair-contrast", type=float, default=0.5)
     ap.add_argument("--hair-warm", type=float, default=0.06)
     ap.add_argument("--only-parts", default=None, help="comma list; restrict which masks are loaded")
+    ap.add_argument("--native", action="store_true",
+                    help="keep the ORIGINAL frame size (no 16:9 crop): graded at 1920 px width with the same kernels as "
+                         "the 1080p grade, then Lanczos-reduced back to the source resolution")
     ap.add_argument("--matte-r", type=int, default=5)
     ap.add_argument("--matte-eps", type=float, default=2e-3)
     a = ap.parse_args()
@@ -494,6 +503,10 @@ def main():
         ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",
          "-of", "json", str(a.input)], capture_output=True, text=True).stdout)["streams"][0]
     W, H = info["width"], info["height"]
+    global OUT_W, OUT_H
+    FIN_W, FIN_H = (W, H) if a.native else (OUT_W, OUT_H)
+    if a.native:
+        OUT_W, OUT_H = 1920, int(round(H * 1920 / W))        # internal grading size (same scale as the 1080p grade)
     frames = list(decode(a.input, W, H))
     n = len(frames)
     # NOTE: there is deliberately no face mask and no snorkel/mask mask.
@@ -530,8 +543,8 @@ def main():
     G = Grader(frames, masks, head, a)
     print("[grade] crop y0 range", round(float(G.y0.min())), round(float(G.y0.max())), "h", G.ch, flush=True)
     (REPO / ".cache").mkdir(exist_ok=True)
-    (REPO / ".cache" / "reframe.json").write_text(json.dumps({"y0": [float(v) for v in G.y0], "ch": int(G.ch),
-                                                           "scale": OUT_W / W}))
+    (REPO / ".cache" / ("reframe_native.json" if a.native else "reframe.json")).write_text(
+        json.dumps({"y0": [float(v) for v in G.y0], "ch": int(G.ch), "scale": (1.0 if a.native else OUT_W / W)}))
     rng = range(n)
     if a.frames:
         rng = [int(x) for x in a.frames.split(",")] if "," in a.frames else range(*map(int, a.frames.split(":")))
@@ -540,7 +553,7 @@ def main():
         a.output.parent.mkdir(parents=True, exist_ok=True)
         enc = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-             "-s", f"{OUT_W}x{OUT_H}", "-framerate", "30000/1001", "-i", "-", "-i", str(a.input),
+             "-s", f"{FIN_W}x{FIN_H}", "-framerate", "30000/1001", "-i", "-", "-i", str(a.input),
              "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-preset", "slow", "-crf", "17",
              "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
@@ -550,6 +563,8 @@ def main():
         if a.resume and a.debug_dir and (a.debug_dir / f"{i:05d}.png").exists():
             continue
         out = G.frame(i, frames[i], {k: masks[k][i] for k in masks})
+        if a.native:                                              # back to the source resolution, in float
+            out = cv2.resize(np.ascontiguousarray(out, dtype=np.float32), (FIN_W, FIN_H), interpolation=cv2.INTER_LANCZOS4)
         out = out + (rs.random(out.shape[:2] + (1,), dtype=np.float32) - rs.random(out.shape[:2] + (1,), dtype=np.float32)) / 255
         u8 = np.clip(out * 255 + 0.5, 0, 255).astype(np.uint8)
         if enc:
