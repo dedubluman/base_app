@@ -36,7 +36,27 @@ BASE  = [(0.38, (8, 14, 10)), (0.48, (26, 40, 28)), (0.54, (46, 60, 40)), (0.60,
 # terracotta fragments / amphorae: weathered rusty bronze-brown
 TERRA = [(0.24, (36, 24, 14)), (0.34, (74, 46, 26)), (0.42, (120, 78, 44)), (0.50, (152, 104, 62)), (0.58, (172, 126, 82))]
 
-def grade(rgb, alphas=None, p=P):
+def column_weights(ys, ac):
+    """capital / shaft / base weights from source luma + geometry of the column mask."""
+    h = ys.shape[0]; yy, _ = np.nonzero(ac > .5)
+    if len(yy) < 50: return None
+    y0, y1 = yy.min(), yy.max(); yr = ((np.arange(h, dtype=np.float32) - y0) / max(1, y1 - y0))[:, None]
+    wc = smooth(np.clip((cv2.GaussianBlur(ys, (0, 0), 3) - 0.58) / 0.07, 0, 1)) * (yr < 0.40)
+    wb = smooth(np.clip((yr - 0.70) / 0.10, 0, 1)) * (1 - wc)
+    return wc, np.clip(1 - wc - wb, 0, 1), wb
+
+def compute_stats(rgb, alphas):
+    """per-frame object statistics used to centre the selective grades (smoothed over time by the caller)."""
+    ys = rgb @ LUMA; st = {"mo": [], "mb": None}
+    for a_t in alphas.get("terra") or []:
+        st["mo"].append(float((ys * a_t).sum() / a_t.sum()) if a_t.sum() >= 50 else None)
+    ac = alphas.get("column")
+    if ac is not None:
+        w3 = column_weights(ys, ac)
+        if w3 is not None and (ac * w3[2]).sum() > 1: st["mb"] = float((ys * ac * w3[2]).sum() / (ac * w3[2]).sum())
+    return st
+
+def grade(rgb, alphas=None, p=P, stats=None):
     h, w, _ = rgb.shape
     t = smooth(np.linspace(0, 1, h, dtype=np.float32))[:, None, None]
     g = np.array(p["gain_top"], np.float32) * (1 - t) + np.array(p["gain_bot"], np.float32) * t
@@ -45,45 +65,32 @@ def grade(rgb, alphas=None, p=P):
     y2 = apply_curve(yb)
     bg = bg * (y2 / np.maximum(yb, 1e-4))[..., None]
     bg = y2[..., None] + (bg - y2[..., None]) * p["sat"]
-    # restrained local contrast (large radius: no halos, no noise gain)
     yblur = cv2.GaussianBlur(y2, (0, 0), p["clarity_sigma"] * h / 1920.0 + 1e-3)
     bg = bg * (1 + p["clarity"] * np.clip((y2 - yblur) / np.maximum(yblur, 0.05), -0.6, 0.6))[..., None]
-    # mid-scale tonal separation of seabed / water lighting (large radius -> no halos, no noise gain)
     ym = cv2.GaussianBlur(y2, (0, 0), p["mid_sigma"] * h / 1920.0 + 1e-3)
     bg = bg * (1 + p["mid_amount"] * np.clip((y2 - ym) / np.maximum(ym, 0.05), -0.5, 0.5))[..., None]
     out = bg * p["exposure"]
-    if alphas and alphas.get("column") is not None:
-        halo = cv2.GaussianBlur(alphas["column"], (0, 0), 240 * h / 1920.0 + 1e-3)
-        halo = halo / max(float(halo.max()), 1e-3)
-        lift = 1 + p["window"] * (halo - 0.35)                       # +~6% near the column, -~2% far away
-        out = out * lift[..., None]
-    if alphas:
-        ys = rgb @ LUMA                                    # source luma drives the gradient maps
-        def sel(a, table, amount, local):
-            blur = cv2.GaussianBlur(ys, (0, 0), 5 * h / 1920.0 + 1e-3)
-            yl = np.clip(ys + local * (ys - blur), 0, 1)    # fluting / grain detail preserved and boosted
-            return (1 - amount) * out + amount * gmap(yl, table)
-        ac = alphas.get("column"); at = alphas.get("terra")
-        if ac is not None:
-            blur = cv2.GaussianBlur(ys, (0, 0), 5 * h / 1920.0 + 1e-3)
-            yl = np.clip(ys + p["col_local"] * (ys - blur), 0, 1)
-            yy, xx = np.nonzero(ac > .5)
-            if len(yy) > 50:
-                y0, y1 = yy.min(), yy.max(); yr = ((np.arange(h, dtype=np.float32) - y0) / max(1, y1 - y0))[:, None]
-                wc = smooth(np.clip((cv2.GaussianBlur(ys, (0, 0), 3) - 0.58) / 0.07, 0, 1)) * (yr < 0.40)
-                wb = smooth(np.clip((yr - 0.70) / 0.10, 0, 1)) * (1 - wc)
-                ws = np.clip(1 - wc - wb, 0, 1)
-                mb = float((ys * ac * wb).sum() / max((ac * wb).sum(), 1.0))
-                ylb = np.clip(0.55 + p["base_k"] * (ys - mb) + p["col_local"] * (ys - blur), 0.36, 0.68)
-                cm = gmap(yl, CAP) * wc[..., None] + gmap(yl, SHAFT) * ws[..., None] + gmap(ylb, BASE) * wb[..., None]
-                col = (1 - p["col_amount"]) * out + p["col_amount"] * cm
-                out = out * (1 - ac[..., None]) + col * ac[..., None]
-        for a_t in (at or []):
-            if a_t.sum() < 50: continue
-            blur = cv2.GaussianBlur(ys, (0, 0), 5 * h / 1920.0 + 1e-3)
-            mo = float((ys * a_t).sum() / a_t.sum())                    # THIS object's mean luma (stable over time)
-            fine = ys - cv2.GaussianBlur(ys, (0, 0), 3 * h / 1920.0 + 1e-3)
-            yl = np.clip(0.40 + p["terr_k"] * (ys - mo) + p["terr_local"] * fine, 0.24, 0.58)
-            col = (1 - p["terr_amount"]) * out + p["terr_amount"] * gmap(yl, TERRA)
-            out = out * (1 - a_t[..., None]) + col * a_t[..., None]
+    ac = (alphas or {}).get("column"); at = (alphas or {}).get("terra") or []
+    if ac is not None:
+        halo = cv2.GaussianBlur(ac, (0, 0), 240 * h / 1920.0 + 1e-3); halo = halo / max(float(halo.max()), 1e-3)
+        out = out * (1 + p["window"] * (halo - 0.35))[..., None]      # soft luminous window around the subject
+    st = stats or compute_stats(rgb, alphas or {})
+    ys = rgb @ LUMA
+    sblur = cv2.GaussianBlur(ys, (0, 0), 5 * h / 1920.0 + 1e-3)
+    if ac is not None:
+        w3 = column_weights(ys, ac)
+        if w3 is not None:
+            wc, ws, wb = w3
+            yl = np.clip(ys + p["col_local"] * (ys - sblur), 0, 1)
+            mb = st["mb"] if st["mb"] is not None else 0.5
+            ylb = np.clip(0.55 + p["base_k"] * (ys - mb) + p["col_local"] * (ys - sblur), 0.36, 0.68)
+            cm = gmap(yl, CAP) * wc[..., None] + gmap(yl, SHAFT) * ws[..., None] + gmap(ylb, BASE) * wb[..., None]
+            col = (1 - p["col_amount"]) * out + p["col_amount"] * cm
+            out = out * (1 - ac[..., None]) + col * ac[..., None]
+    fine = ys - cv2.GaussianBlur(ys, (0, 0), 3 * h / 1920.0 + 1e-3)
+    for a_t, mo in zip(at, st["mo"]):
+        if a_t.sum() < 50 or mo is None: continue
+        yl = np.clip(0.40 + p["terr_k"] * (ys - mo) + p["terr_local"] * fine, 0.24, 0.58)
+        col = (1 - p["terr_amount"]) * out + p["terr_amount"] * gmap(yl, TERRA)
+        out = out * (1 - a_t[..., None]) + col * a_t[..., None]
     return np.clip(out, 0, 1)

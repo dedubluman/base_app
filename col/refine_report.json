@@ -1,0 +1,26 @@
+{
+ "column": {
+  "min_warped_iou": 0.8827,
+  "mean_warped_iou": 0.971,
+  "worst_frame": 3,
+  "area_range": [
+   113595,
+   126144
+  ],
+  "area_outliers": [],
+  "empty_frames": []
+ },
+ "pile": {
+  "min_warped_iou": 0.724,
+  "mean_warped_iou": 0.957,
+  "worst_frame": 1,
+  "area_range": [
+   120506,
+   160685
+  ],
+  "area_outliers": [
+   0
+  ],
+  "empty_frames": []
+ }
+}

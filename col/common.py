@@ -1,6 +1,6 @@
 import cv2, numpy as np, os
 TERRA_OBJS = ("sculpt_r", "sculpt_ul", "amph_l", "pile")
-def load_alphas(f, size, masks="col/masks"):
+def load_alphas(f, size, masks="col/refined"):
     """size = (w,h). Returns dict for grade(): column alpha + list of terracotta alphas (one per object)."""
     def A(n):
         p = f"{masks}/{n}/{f:05d}.png"
