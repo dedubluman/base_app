@@ -1,0 +1,4 @@
+masks/
+*.out
+*.jsonl
+__pycache__/
