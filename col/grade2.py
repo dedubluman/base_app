@@ -10,7 +10,7 @@ PARAMS = dict(
     curve=[(0, 0), (0.10, 0.05), (0.22, 0.145), (0.36, 0.31), (0.48, 0.49), (0.62, 0.65), (0.80, 0.82), (1, 1)],
     chroma_sigma=3.0, deblock=0.7, deblock_r=5, deblock_eps=3e-4,
     clarity=0.30, clarity_sigma=18, mid_sigma=70, mid_amount=0.10,
-    water_detail=0.90,                                                     # HF governor (sigma 1.2 px) on the water: keeps sand grain
+    water_detail=1.15,                                                     # HF governor (sigma 1.2 px) on the water: keeps sand grain
     # broad water gradient: NOT tied to any object mask. lf = sigma-150 blur of the footage luma with objects inpainted
     lf_sigma=150, lf_pow=0.6, vert=0.10, diag=0.05, vig=0.38,
     ring_px=16,                                                            # bg luma/chroma ratio is inpainted this far from objects (fringe control)
@@ -37,7 +37,7 @@ CLASSES = dict(
 def _lab2rgb(L, a, b): return cv2.cvtColor(np.float32([[[L, a, b]]]), cv2.COLOR_LAB2RGB)[0, 0]
 TABLES = {k: [(y, tuple(float(c) for c in _lab2rgb(L, a, b))) for y, L, a, b in v] for k, v in CLASSES.items()}
 GROUPS = dict(frag=["sculpt_r", "sculpt_ul"], amph=["amph_l", "pile"])
-FAR = dict(far_frag="frag", slab="frag", bowl="amph")
+FAR = dict()
 ALL_OBJ = GROUPS["frag"] + GROUPS["amph"] + list(FAR)
 _X = np.linspace(0, 1, 4097); _CURVE = PchipInterpolator(*zip(*PARAMS["curve"]))(_X).astype(np.float32)
 def apply_curve(y): return np.interp(y, _X, _CURVE).astype(np.float32)

@@ -1,1 +1,2 @@
 {"model_param_device": "cpu", "torch": "2.15.0+cpu", "cuda": false, "mps": false}
+{"model_param_device": "cpu", "torch": "2.15.0+cpu", "cuda": false, "mps": false}

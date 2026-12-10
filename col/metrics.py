@@ -5,7 +5,7 @@ import numpy as np, cv2
 from col.grade2 import column_weights
 SRC = "inputs/column.mov"; W, H = (1080, 1920) if os.environ.get("FULL", "1") == "1" else (540, 960)
 OBJS = {"frag": ["sculpt_r", "sculpt_ul"], "amph": ["pile", "amph_l"]}
-NEW = ["far_frag", "slab", "bowl"]; K = np.array([.114, .587, .299], np.float32)
+NEW = []; K = np.array([.114, .587, .299], np.float32)
 _cache = {}
 def mk(n, f):
     for d in ("col/refined", "col/masks2_refined"):
@@ -70,8 +70,20 @@ def summarise(res):
          amph=["L", "a", "b"], halo=["ring", "far", "diff_pct", "chroma_diff_pct"], aura=["band_over_far_equal_height"]).items()}
     for n in NEW: S[n] = {k: agg(n, k) for k in ("L", "a", "b")}
     S["lowfreq_range"] = float(np.mean([f["lowfreq_range_p95_p5"] for f in res["frames"]])); return S
+
+import subprocess
+class Rd:
+    """ffmpeg bt709 tv->full decoder (cv2.VideoCapture assumes bt601 and shifts hue)."""
+    def __init__(s, path):
+        pr = subprocess.run(["ffprobe","-v","error","-select_streams","v","-show_entries","stream=width,height","-of","csv=p=0",path],capture_output=True,text=True).stdout.strip().split(",")
+        s.w, s.h = int(pr[0]), int(pr[1])
+        s.p = subprocess.Popen(["ffmpeg","-v","error","-i",path,"-vf","scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=bgr24","-f","rawvideo","-"],stdout=subprocess.PIPE)
+    def read(s):
+        b = s.p.stdout.read(s.w*s.h*3)
+        if len(b) < s.w*s.h*3: return False, None
+        return True, np.frombuffer(b, np.uint8).reshape(s.h, s.w, 3).copy()
 if __name__ == "__main__":
-    G, OUT = sys.argv[1], sys.argv[2]; co, cg = cv2.VideoCapture(SRC), cv2.VideoCapture(G); res = {"frames": []}; series = []; i = 0
+    G, OUT = sys.argv[1], sys.argv[2]; co, cg = Rd(SRC), Rd(G); res = {"frames": []}; series = []; i = 0
     SAMPLE = set(range(0, 454, 30)) | {453}
     while True:
         a, fo = co.read(); b, fg = cg.read()
