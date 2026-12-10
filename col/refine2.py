@@ -2,7 +2,7 @@
 import sys, cv2, numpy as np; sys.path.insert(0, "/home/user/base_app")
 from pathlib import Path
 import col.refine as R
-NEW = ["far_shaft", "far_plate", "block", "far_frag", "slab", "bowl"]
+NEW = ["block", "far_frag", "slab", "bowl"]
 for n in NEW:
     for f in range(454):
         p = Path(f"/home/user/base_app/col/masks2/{n}/{f:05d}.png")

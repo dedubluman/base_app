@@ -7,36 +7,37 @@ smooth = lambda t: t * t * (3 - 2 * t)
 # ---------------------------------------------------------------- parameter table
 PARAMS = dict(
     gain_top=(1.52, 1.14, 0.87), gain_bot=(1.0, 0.64, 0.55),           # water gains, top -> bottom (R,G,B)
-    curve=[(0, 0), (0.10, 0.065), (0.22, 0.17), (0.36, 0.34), (0.48, 0.50), (0.62, 0.66), (0.80, 0.84), (1, 1)],
-    chroma_sigma=3.0, deblock=0.9, deblock_r=5, deblock_eps=3e-4,
-    clarity=0.30, clarity_sigma=18, mid_sigma=70, mid_amount=0.9,
-    water_detail=0.85,                                                     # HF governor (sigma 1.2 px) on the water
-    window=0.14, vig=0.55,                                                 # footage-derived power window around the column, corner falloff
-    ring_px=16,                                                             # bg luma-ratio is inpainted this far from objects (halo control)
+    curve=[(0, 0), (0.10, 0.05), (0.22, 0.145), (0.36, 0.31), (0.48, 0.49), (0.62, 0.65), (0.80, 0.82), (1, 1)],
+    chroma_sigma=3.0, deblock=0.7, deblock_r=5, deblock_eps=3e-4,
+    clarity=0.30, clarity_sigma=18, mid_sigma=70, mid_amount=0.10,
+    water_detail=0.90,                                                     # HF governor (sigma 1.2 px) on the water: keeps sand grain
+    # broad water gradient: NOT tied to any object mask. lf = sigma-150 blur of the footage luma with objects inpainted
+    lf_sigma=150, lf_pow=0.6, vert=0.10, diag=0.05, vig=0.38,
+    ring_px=16,                                                            # bg luma/chroma ratio is inpainted this far from objects (fringe control)
     col_amount=0.93, col_local=0.25,
-    detail=dict(capital=1.1, shaft=0.80, base=0.80, frag=0.85, amph=0.95, far=0.9),
-    # per-class: (centre luma, slope k) mapping object-relative source luma to table position
-    frag_centre=0.47, frag_k=3.0, amph_centre=0.33, amph_k=2.2, base_centre=0.55, base_k=2.2,
-    foot_warm=(8.0, 7.0), foot_px=70,                                      # bronze ring (da*, db*) around the column foot
-    far_haze=dict(far_shaft=0.35, far_plate=0.35, block=0.20, far_frag=0.20, slab=0.20, bowl=0.15),
-    far_lum=0.62,                                                           # strength of the mild luminance correction on far objects
+    detail=dict(capital=1.1, shaft=0.80, base=0.80),
+    base_centre=0.55, base_k=2.2, foot_warm=(8.0, 7.0), foot_px=70,        # bronze ring (da*, db*) around the column foot
+    matte_erode_px=2, matte_feather_px=1.1,
+    far_haze=dict(far_frag=0.25, slab=0.25, bowl=0.15), far_lum=0.6,
 )
-# ---------------------------------------------------------------- class colour tables  (src luma, L*, a*, b*)
+# per-class object colour spec (CIELAB). L/a/b = class medians sampled from the reference photo; the object's own luminance relief and
+# chroma variation come from the ORIGINAL pixels:  L = L0 + 108*(k_lo*dY- + k_hi*dY+) + relL*rel,  a = a0 + ga*(a_src - a_mean) (+ accents)
+SPEC = dict(
+    frag=dict(L=43, a=5.0, b=22.0, k_lo=5.0, k_hi=4.0, cap_lo=13.0, cap_hi=12.0, relL=6.0, ga_pos=2.5, ga_neg=0.8, gb=1.2, rel_a=2.5, rel_b=2.0, a_cap=10.0),
+    amph=dict(L=15, a=-5.0, b=11.0, k_lo=3.0, k_hi=1.5, cap_lo=8.0, cap_hi=5.0, relL=3.5, ga_pos=2.0, ga_neg=1.3, gb=1.0, rel_a=2.0, rel_b=1.5, a_cap=4.0),
+)
+VAR = {"sculpt_r": (1.5, 1.0, 1.0), "sculpt_ul": (-2.0, -1.0, -1.5), "amph_l": (1.5, 0.5, 0.0), "pile": (0.0, 0.0, 0.0),
+       "far_frag": (-2.5, -1.0, -1.5), "block": (1.0, -1.5, -2.0), "slab": (-1.0, 0.5, 0.5), "bowl": (0.5, 0.0, 0.0)}
+# column class tables (src luma, L*, a*, b*)
 CLASSES = dict(
-    capital=[(0.30, 58, -2, 26), (0.45, 66, -3, 29), (0.56, 76, -3, 32), (0.64, 84, -3, 33), (0.71, 90, -3, 33), (0.80, 95, -3, 30), (0.92, 98, -2, 22)],
+    capital=[(0.30, 72, -3, 29), (0.45, 76, -3, 30), (0.56, 81, -3, 32), (0.64, 85, -3, 33), (0.71, 89, -3, 33), (0.80, 93, -3, 30), (0.92, 97, -2, 22)],
     shaft=[(0.30, 17, -17, 8), (0.40, 25, -21, 10), (0.47, 31, -24, 12), (0.52, 37, -23, 14), (0.57, 45, -19, 18), (0.64, 56, -12, 26)],
-    base=[(0.38, 20, -24, 1), (0.48, 31, -30, 2), (0.54, 38, -31, 2), (0.60, 45, -29, 5), (0.68, 54, -24, 10)],
-    frag_warm=[(0.24, 14, 5, 10), (0.32, 26, 5, 15), (0.40, 38, 4, 19), (0.48, 47, 3, 22), (0.56, 56, 2, 24)],
-    frag_olive=[(0.24, 14, -6, 9), (0.32, 26, -9, 13), (0.40, 38, -10, 16), (0.48, 47, -10, 18), (0.56, 56, -9, 20)],
+    base=[(0.38, 24, -26, 0), (0.48, 33, -29, 2), (0.54, 39, -30, 3), (0.60, 43, -29, 4), (0.68, 48, -27, 5)],
 )
 def _lab2rgb(L, a, b): return cv2.cvtColor(np.float32([[[L, a, b]]]), cv2.COLOR_LAB2RGB)[0, 0]
 TABLES = {k: [(y, tuple(float(c) for c in _lab2rgb(L, a, b))) for y, L, a, b in v] for k, v in CLASSES.items()}
-# legacy RGB tables for the amphora class (already on target; do not change)
-AMPH_T = [(0.24, (30, 22, 14)), (0.32, (62, 42, 28)), (0.40, (100, 68, 44)), (0.48, (134, 96, 64)), (0.56, (160, 122, 88))]
-AMPH_O = [(0.24, (28, 28, 16)), (0.32, (54, 54, 30)), (0.40, (84, 80, 46)), (0.48, (112, 106, 66)), (0.56, (140, 132, 92))]
-TABLES["amph_t"] = [(y, tuple(c / 255 for c in v)) for y, v in AMPH_T]; TABLES["amph_o"] = [(y, tuple(c / 255 for c in v)) for y, v in AMPH_O]
 GROUPS = dict(frag=["sculpt_r", "sculpt_ul"], amph=["amph_l", "pile"])
-FAR = dict(far_shaft="shaft", far_plate="base", block="frag", far_frag="frag", slab="frag", bowl="amph")
+FAR = dict(far_frag="frag", slab="frag", bowl="amph")
 ALL_OBJ = GROUPS["frag"] + GROUPS["amph"] + list(FAR)
 _X = np.linspace(0, 1, 4097); _CURVE = PchipInterpolator(*zip(*PARAMS["curve"]))(_X).astype(np.float32)
 def apply_curve(y): return np.interp(y, _X, _CURVE).astype(np.float32)
@@ -60,7 +61,7 @@ def column_weights(ys, ac):
     h = ys.shape[0]; yy, _ = np.nonzero(ac > .5)
     if len(yy) < 50: return None
     y0, y1 = yy.min(), yy.max(); yr = ((np.arange(h, dtype=np.float32) - y0) / max(1, y1 - y0))[:, None]
-    wc = smooth(np.clip((gf(ys, 3) - 0.58) / 0.07, 0, 1)) * (yr < 0.40); wb = smooth(np.clip((yr - 0.70) / 0.10, 0, 1)) * (1 - wc)
+    wr = smooth(np.clip((gf(ys, 3) - 0.58) / 0.07, 0, 1)) * (yr < 0.40); wc = np.maximum(wr, smooth(np.clip((gf(wr, 10) - 0.25) / 0.30, 0, 1)) * (yr < 0.40)) * (ac > .3); wb = smooth(np.clip((yr - 0.70) / 0.10, 0, 1)) * (1 - wc)
     return wc, np.clip(1 - wc - wb, 0, 1), wb
 def compute_stats(rgb, al):
     """per-frame mean source luma of every object (+ column base); the caller smooths these over time."""
@@ -77,6 +78,37 @@ def _bbox(a, pad=14, thr=0.01):
     if len(ys) == 0: return None
     return slice(max(0, ys.min() - pad), ys.max() + pad + 1), slice(max(0, xs.min() - pad), xs.max() + pad + 1)
 
+def _ell(r): return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+def grade_obj(out, rgb_d, ys, a_full, name, cls, mo, p, s, haze=None, bgl=None):
+    """Object grade: hue/chroma change only. Luminance relief and chroma variation come from the original pixels (never a flat fill).
+    Edge band pixels are replaced by interior values before grading (no pale fringe); matte = eroded + feathered refined alpha."""
+    bb = _bbox(a_full, pad=int(20 * s) + 8)
+    if bb is None or mo is None: return
+    sp = SPEC[cls]; vL, va, vb = VAR.get(name, (0, 0, 0)); a_t = a_full[bb]; src = rgb_d[bb]; y = ys[bb]
+    m_in = cv2.erode(a_t, _ell(max(2, int(round(4 * s))))); wi = m_in > .5
+    if wi.sum() < 20: return
+    bad = np.clip(1 - gf(m_in, 1.0), 0, 1); bw = np.clip(a_t - gf(m_in, 1.0), 0, 1)[..., None]
+    lab = rgb2lab(src); labf = norm_fill(lab, bad, 3 * s + 1); yf = norm_fill(y, bad, 3 * s + 1)
+    lab = lab * (1 - bw) + labf * bw; y = np.minimum(y, y * (1 - bw[..., 0]) + yf * bw[..., 0]) if True else y
+    am, bm = float(lab[..., 1][wi].mean()), float(lab[..., 2][wi].mean())
+    dY = y - mo; rel = np.clip((gf(y, 14 * s + 1e-3) - mo) * 9.0, -1, 1)
+    da = np.clip(lab[..., 1] - am, -10, 10); db = np.clip(lab[..., 2] - bm, -10, 10)
+    a = sp["a"] + va + np.where(da > 0, sp["ga_pos"] * da, sp["ga_neg"] * da) + sp["rel_a"] * rel
+    b = sp["b"] + vb + sp["gb"] * db + sp["rel_b"] * rel
+    a = np.minimum(a, sp["a_cap"])
+    cap = (sp["cap_lo"], sp["cap_hi"]) if haze is None else (6.0, 6.0)
+    dLr = 108.0 * (sp["k_lo"] * np.minimum(dY, 0) + sp["k_hi"] * np.maximum(dY, 0))            # original relief, amplified, softly capped (tanh)
+    dLr = np.where(dLr < 0, -cap[0] * np.tanh(-dLr / cap[0]), cap[1] * np.tanh(dLr / cap[1]))
+    if haze is None:
+        L = sp["L"] + vL + dLr + sp["relL"] * rel
+    else:                                                                                   # far object: water luminance + mild class correction + the object's own relief
+        lb = rgb2lab(out[bb]); wf = cv2.erode(a_t, _ell(max(3, int(round(8 * s))))) > .5; wf = wf if wf.sum() > 20 else wi     # deep interior only (the rim of `out` is inpainted water)
+        Lm = float(lb[..., 0][wf].mean()); L = Lm + p["far_lum"] * (sp["L"] + vL - Lm) + dLr
+        cm_a, cm_b = float(lb[..., 1][wf].mean()), float(lb[..., 2][wf].mean()); a = (1 - haze) * a + haze * cm_a; b = (1 - haze) * b + haze * cm_b
+    new = lab2rgb(np.stack([np.clip(L, 2, 98), a, b], -1))
+    a_c = gf(cv2.erode(a_t, _ell(int(p["matte_erode_px"]))), p["matte_feather_px"] * s + .3)
+    out[bb] = out[bb] * (1 - a_c[..., None]) + new * a_c[..., None]
+
 def grade(rgb, al, p=PARAMS, stats=None):
     h, w, _ = rgb.shape; s = h / 1920.0; st = stats or compute_stats(rgb, al)
     ys0 = rgb @ LUMA
@@ -92,28 +124,29 @@ def grade(rgb, al, p=PARAMS, stats=None):
     t = smooth(np.linspace(0, 1, h, dtype=np.float32))[:, None, None]
     g = np.array(p["gain_top"], np.float32) * (1 - t) + np.array(p["gain_bot"], np.float32) * t
     bg = rgb_d * g; yb = bg @ LUMA; y2 = apply_curve(yb); bg = bg * (y2 / np.maximum(yb, 1e-4))[..., None]
-    # local contrast computed on a luma with the objects inpainted from the water -> no dark rim next to bright objects
     big = cv2.dilate(allm, np.ones((15, 15), np.uint8)); yfill = y2 * (1 - big) + norm_fill(y2, big, 12 * s + 1) * big
     yblur = gf(yfill, p["clarity_sigma"] * s + 1e-3); bg = bg * (1 + p["clarity"] * np.clip((yfill - yblur) / np.maximum(yblur, .05), -.6, .6))[..., None]
     ym = gf(yfill, p["mid_sigma"] * s + 1e-3); bg = bg * (1 + p["mid_amount"] * np.clip((yfill - ym) / np.maximum(ym, .05), -.5, .5))[..., None]
     yl = bg @ LUMA                                                                         # split-tone: deeper petrol teal in darks
     sh = (1 - smooth(np.clip(yl / .38, 0, 1)))[..., None]; hi = smooth(np.clip((yl - .25) / .35, 0, 1))[..., None]
     bg = bg * (1 + sh * (np.array([.97, .98, 1.03], np.float32) - 1)) * (1 + hi * (np.array([1.0, 1.02, .99], np.float32) - 1))
-    ac = al.get("column")
-    if ac is not None and ac.sum() > 1000:                                                 # footage-derived power window + corner falloff
-        halo = gf(ac, 240 * s + 1e-3); halo = halo / max(float(halo.max()), 1e-3)
-        yy, xx = np.nonzero(ac > .5); cy, cx = yy.mean() / h, xx.mean() / w
-    else: halo = np.zeros((h, w), np.float32); cy, cx = .5, .5
-    Y, Xg = np.mgrid[0:h, 0:w].astype(np.float32); r = np.sqrt(((Xg / w - cx) * .56) ** 2 + (Y / h - cy) ** 2)
-    f = (1 + p["window"] * (halo - .35)) * (1 - p["vig"] * smooth(np.clip((r - .30) / .55, 0, 1)))
+    # broad gradient from LARGE-SCALE footage luminance (objects inpainted, sigma>=150 px) + gentle diagonal/vertical falloff + corner vignette; no mask-derived term
+    lf = gf(norm_fill(ys0, cv2.dilate(allm, np.ones((31, 31), np.uint8)), 20 * s + 1), p["lf_sigma"] * s + 1e-3); lf = np.clip(lf / max(float(np.median(lf)), 1e-3), .6, 1.5)
+    Y, Xg = np.mgrid[0:h, 0:w].astype(np.float32); yy, xx = Y / h, Xg / w
+    r = np.sqrt(((xx - .5) * .56) ** 2 + (yy - .5) ** 2)
+    f = lf ** p["lf_pow"] * (1 + p["vert"] * (.5 - yy) + p["diag"] * (.5 - (xx * .5 + yy * .5))) * (1 - p["vig"] * smooth(np.clip((r - .22) / .45, 0, 1)))
     bg = bg * f[..., None]
     bg = hf_gov(bg, p["water_detail"], 1.2 * s + .3)
-    # halo control: the luma ratio (graded/orig) near objects is inpainted from the water ratio further away
-    ring = np.clip(gf(cv2.dilate(allm, np.ones((int(p["ring_px"] * 2 * s) | 1, int(p["ring_px"] * 2 * s) | 1), np.uint8)), 1.5 * s + .5), 0, 1)
-    F = (bg @ LUMA) / np.maximum(ys0, 1e-3); Fc = np.clip(F, .2, 1.5); Ff = norm_fill(Fc, np.clip(ring * 1.0, 0, 1), 6 * s + 1)
-    bg = bg * (1 + ring * (Ff / np.maximum(Fc, 1e-3) - 1))[..., None]
+    # fringe control: within ring_px of any object the LOW-frequency part (luma + chroma) of the water is inpainted from the water further away
+    # (the source has a bright haze/ringing rim next to objects); the high-frequency grain of the sand is kept.
+    ringk = int(p["ring_px"] * 2 * s) | 1
+    ring = np.clip(gf(cv2.dilate(allm, np.ones((ringk, ringk), np.uint8)), 1.5 * s + .5), 0, 1)
+    lp = gf(bg, 4 * s + .5); bg = bg + ring[..., None] * (norm_fill(lp, np.clip(ring * 1.5, 0, 1), 6 * s + 1) - lp)
+    k2 = int(12 * s) | 1; ring2 = np.clip(gf(cv2.dilate(allm, np.ones((k2, k2), np.uint8)), 1.2 * s + .4), 0, 1)       # 6 px band: no source rim / ringing at all
+    bg = bg * (1 - ring2[..., None]) + norm_fill(bg, np.clip(ring2 * 1.5, 0, 1), 3 * s + 1) * ring2[..., None]
     out = bg
     # ---------------- column
+    ac = al.get("column")
     if ac is not None:
         w3 = column_weights(ys, ac)
         if w3 is not None:
@@ -123,46 +156,14 @@ def grade(rgb, al, p=PARAMS, stats=None):
             cap = hf_gov(gmap(ylc, "capital"), p["detail"]["capital"], 1.2 * s + .3)
             sha = hf_gov(gmap(ylc, "shaft"), p["detail"]["shaft"], 1.2 * s + .3)
             bas = hf_gov(gmap(ylb, "base"), p["detail"]["base"], 1.2 * s + .3)
-            # bronze ring around the column foot (base pixels close to the shaft)
             d = cv2.distanceTransform((ws < .5).astype(np.uint8), cv2.DIST_L2, 3); wd = np.clip(1 - d / (p["foot_px"] * s), 0, 1) ** 2 * wb
             lab = rgb2lab(bas); lab[..., 1] += p["foot_warm"][0] * wd; lab[..., 2] += p["foot_warm"][1] * wd; bas = lab2rgb(lab)
             cm = cap * wc[..., None] + sha * ws[..., None] + bas * wb[..., None]
             out = out * (1 - ac[..., None] * p["col_amount"]) + cm * (ac[..., None] * p["col_amount"])
-    # ---------------- fragments / amphorae (per-object centred colours)
-    fine = ys - gf(ys, 3 * s + 1e-3)
+    # ---------------- fragments / amphorae: hue+chroma only, relief + chroma variation from the original
     for grp, names in GROUPS.items():
         for n in names:
-            a_t = al.get(n); mo = st["mo"].get(n)
-            if a_t is None or a_t.sum() < 50 or mo is None: continue
-            core = gf(cv2.erode(a_t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))), 1.0)
-            band = np.clip(cv2.dilate(a_t, np.ones((15, 15), np.uint8)) - cv2.erode(a_t, np.ones((15, 15), np.uint8)), 0, 1)
-            a_t = core * (1 - band * smooth(np.clip((ys - (mo + .04)) / .05, 0, 1)))
-            if float(a_t.sum()) > 60000: a_t = a_t * (1 - smooth(np.clip((ys - (mo + .07)) / .05, 0, 1)))
-            ctr, k = (p["frag_centre"], p["frag_k"]) if grp == "frag" else (p["amph_centre"], p["amph_k"])
-            ylo = np.clip(ctr + k * (ys - mo) + 1.8 * fine, .24, .58)
-            rel = np.clip((gf(ys, 14 * s + 1e-3) - mo) * 9.0, -1, 1)
-            if grp == "frag": mixv = np.clip(.50 - .35 * rel, .0, .85)[..., None]; tc = gmap(ylo, "frag_warm") * (1 - mixv) + gmap(ylo, "frag_olive") * mixv
-            else: mixv = np.clip(.30 - .35 * rel, 0, .65)[..., None]; tc = gmap(ylo, "amph_t") * (1 - mixv) + gmap(ylo, "amph_o") * mixv
-            tc = hf_gov(tc, p["detail"][grp], 1.2 * s + .3)
-            col = .15 * out + .85 * tc; out = out * (1 - a_t[..., None]) + col * a_t[..., None]
-    # ---------------- far / low-contrast background objects: class chroma with depth haze, mild luminance correction
-    for n, cls in FAR.items():
-        a_t = al.get(n); mo = st["mo"].get(n)
-        if a_t is None or a_t.sum() < 30 or mo is None: continue
-        bb = _bbox(a_t)
-        if bb is None: continue
-        a_c = gf(cv2.erode(a_t[bb], np.ones((3, 3), np.uint8)), 1.6); ysc = ys[bb]; fn = fine[bb]
-        if cls == "shaft": tab, ctr, k = "shaft", .47, 2.0
-        elif cls == "base": tab, ctr, k = "base", .54, 2.0
-        elif cls == "frag": tab, ctr, k = None, p["frag_centre"], p["frag_k"]
-        else: tab, ctr, k = None, p["amph_centre"], p["amph_k"]
-        ylo = np.clip(ctr + k * (ysc - mo) + fn, .24, .68)
-        if cls == "frag": mixv = .55; cc = gmap(ylo, "frag_warm") * (1 - mixv) + gmap(ylo, "frag_olive") * mixv
-        elif cls == "amph": cc = gmap(ylo, "amph_t") * .7 + gmap(ylo, "amph_o") * .3
-        else: cc = gmap(ylo, tab)
-        lc, lb = rgb2lab(cc), rgb2lab(out[bb]); hz = p["far_haze"][n]
-        lo = lb.copy(); lo[..., 0] = (1 - p["far_lum"]) * lb[..., 0] + p["far_lum"] * lc[..., 0]
-        lo[..., 1:] = (1 - hz) * lc[..., 1:] + hz * lb[..., 1:]
-        new = hf_gov(lab2rgb(lo), p["detail"]["far"], 1.2 * s + .3)
-        out[bb] = out[bb] * (1 - a_c[..., None]) + new * a_c[..., None]
+            if al.get(n) is not None and al[n].sum() >= 50: grade_obj(out, rgb_d, ys, al[n], n, grp, st["mo"].get(n), p, s)
+    for n, cls in FAR.items():                                                              # far / low-contrast objects: class chroma with depth haze
+        if al.get(n) is not None and al[n].sum() >= 30: grade_obj(out, rgb_d, ys, al[n], n, cls, st["mo"].get(n), p, s, haze=p["far_haze"][n])
     return np.clip(out, 0, 1)

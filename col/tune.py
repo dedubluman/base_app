@@ -38,6 +38,6 @@ print("SHAFT  (L26-30 a-20..-23 b8..12 nb<1):", f1(S["shaft"]))
 print("BASE   (L38-40 a-28 b4):", f1(S["base"]))
 print("FRAG   (L40 p10 35 p90 48 a-4 b16):", f1(S["frag"]))
 print("AMPH   (L14-21 a-4..0 b10-12):", f1(S["amph"]))
-print("HALO   (|diff|<=3):", f1(S["halo"]))
+print("HALO   (|diff|<=3 luma & chroma):", f1(S["halo"])); print("AURA   (band within +-5% of far):", f1(S["aura"]))
 for n in G.FAR: 
     if S.get(n, {}).get("L") is not None: print(n, f1(S[n]))

@@ -5,7 +5,7 @@ import numpy as np, cv2
 from col.grade2 import column_weights
 SRC = "inputs/column.mov"; W, H = (1080, 1920) if os.environ.get("FULL", "1") == "1" else (540, 960)
 OBJS = {"frag": ["sculpt_r", "sculpt_ul"], "amph": ["pile", "amph_l"]}
-NEW = ["far_shaft", "far_plate", "block", "far_frag", "slab", "bowl"]; K = np.array([.114, .587, .299], np.float32)
+NEW = ["far_frag", "slab", "bowl"]; K = np.array([.114, .587, .299], np.float32)
 _cache = {}
 def mk(n, f):
     for d in ("col/refined", "col/masks2_refined"):
@@ -27,7 +27,7 @@ def frame_metrics(i, fo, fg, full=True):
     r = {"f": i}; rgb = fg[:, :, ::-1]; Lc, ac, bc = lab8(fg); w = water; R = rgb[..., 0][w]; we = er(w, 5)
     r["water"] = dict(R_mean=float(R.mean()), R_median=float(np.median(R)), pct_R_lt8=float((R < 8).mean() * 100), pct_R_ge16=float((R >= 16).mean() * 100),
         rgb_mean=[float(rgb[..., c][w].mean()) for c in range(3)], hue_deg=float(np.median(cv2.cvtColor(fg, cv2.COLOR_BGR2HSV)[..., 0][w]) * 2),
-        V_median=float(np.median(fg.max(2)[w])), lap_ratio=lapv(yg, we) / max(1e-6, lapv(yo, we)))
+        V_median=float(np.median(fg.max(2)[w])), V_p5=float(np.percentile(fg.max(2)[w], 5)), V_p95=float(np.percentile(fg.max(2)[w], 95)), G_mean=float(rgb[..., 1][w].mean()), sat_mean=float(cv2.cvtColor(fg, cv2.COLOR_BGR2HSV)[..., 1][w].mean()), lap_ratio=lapv(yg, we) / max(1e-6, lapv(yo, we)))
     lf = cv2.GaussianBlur(yg, (0, 0), 40 * W / 1080); r["lowfreq_range_p95_p5"] = float(np.percentile(lf, 95) - np.percentile(lf, 5))
     if col is not None and col.sum() > 500:
         ys = cv2.cvtColor(fo, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255; wc, ws, wb = column_weights(ys, col.astype(np.float32)); cm = er(col, 3)
@@ -41,7 +41,16 @@ def frame_metrics(i, fo, fg, full=True):
         c8 = col.astype(np.uint8); dl = lambda k: cv2.dilate(c8, np.ones((k, k), np.uint8)) > 0
         ring = dl(9) & ~dl(3); far = dl(51) & ~dl(31); ring &= ~(allm & ~col); far &= ~(allm & ~col)
         rr = yg[ring].mean() / max(1e-3, yo[ring].mean()); rf = yg[far].mean() / max(1e-3, yo[far].mean())
-        r["halo"] = dict(ring=float(rr), far=float(rf), diff_pct=float((rr / rf - 1) * 100))
+        Lo_, ao, bo = lab8(fo); Co = np.hypot(ao, bo); Cg = np.hypot(ac, bc)
+        cr = Cg[ring].mean() / max(1e-3, Co[ring].mean()); cf = Cg[far].mean() / max(1e-3, Co[far].mean())
+        r["halo"] = dict(ring=float(rr), far=float(rf), diff_pct=float((rr / rf - 1) * 100), chroma_diff_pct=float((cr / cf - 1) * 100))
+        # band within 120 px of the column vs water at equal distance elsewhere (aura test): mean V
+        dist = cv2.distanceTransform((~col).astype(np.uint8), cv2.DIST_L2, 5); band = (dist > 20) & (dist < 120) & water; ref_ = (dist > 200) & water
+        Vm = fg.max(2).astype(np.float32); rat = []
+        for y0 in range(0, H, 60):
+            bb_, ff_ = band[y0:y0 + 60], ref_[y0:y0 + 60]
+            if bb_.sum() > 300 and ff_.sum() > 300: rat.append(Vm[y0:y0 + 60][bb_].mean() / Vm[y0:y0 + 60][ff_].mean())
+        r["aura"] = dict(band_over_far_equal_height=float(np.mean(rat)) if rat else None)
     for nm, names in OBJS.items():
         mm = np.zeros((H, W), bool)
         for n in names:
@@ -56,9 +65,9 @@ def frame_metrics(i, fo, fg, full=True):
 def summarise(res):
     def agg(key, sub):
         v = [f[key][sub] for f in res["frames"] if key in f and sub in f[key]]; return float(np.mean(v)) if v else None
-    S = {k: {sub: agg(k, sub) for sub in subs} for k, subs in dict(water=["R_mean", "R_median", "pct_R_lt8", "pct_R_ge16", "hue_deg", "V_median", "lap_ratio"],
+    S = {k: {sub: agg(k, sub) for sub in subs} for k, subs in dict(water=["R_mean", "R_median", "pct_R_lt8", "pct_R_ge16", "hue_deg", "V_median", "V_p5", "V_p95", "G_mean", "sat_mean", "lap_ratio"],
          capital=["L", "a", "b", "clip_pct", "lap_ratio"], shaft=["L", "a", "b", "near_black_pct"], base=["L", "a", "b"], frag=["L", "a", "b", "L_p10", "L_p90"],
-         amph=["L", "a", "b"], halo=["ring", "far", "diff_pct"]).items()}
+         amph=["L", "a", "b"], halo=["ring", "far", "diff_pct", "chroma_diff_pct"], aura=["band_over_far_equal_height"]).items()}
     for n in NEW: S[n] = {k: agg(n, k) for k in ("L", "a", "b")}
     S["lowfreq_range"] = float(np.mean([f["lowfreq_range_p95_p5"] for f in res["frames"]])); return S
 if __name__ == "__main__":
