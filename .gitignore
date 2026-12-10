@@ -16,3 +16,7 @@ masks/
 .cache/
 *.log
 output/
+p3/*.pkl
+p3/*.npy
+p3/*.out
+p3/__pycache__/

@@ -1,0 +1,15 @@
+{
+ "chroma_sigma": 3.0,
+ "luma_eps": 0.0003,
+ "luma_r": 5,
+ "luma_mix": 1.0,
+ "detail": 1.0,
+ "detail_hi": 0.6,
+ "hi_lo": 0.64,
+ "hi_hi": 0.74,
+ "detail_sigma": 1.2,
+ "vig": 0.666,
+ "vert": 0.053,
+ "vig_r0": 0.226,
+ "vig_r1": 1.595
+}
