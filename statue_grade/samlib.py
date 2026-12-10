@@ -70,3 +70,14 @@ def seed_frame(pred, sid, fidx, prompts, w, h, mask_seeds=None, only=None):
         out = pred.handle_request({"type": "add_prompt", "session_id": sid, "frame_index": fidx,
                                    "points": pts, "point_labels": lab, "obj_id": o})
     return out
+
+def enable_tracker_only(pred):
+    """Point-prompted objects have no cached detector (VG) output, so the upstream partial-propagation path drops the
+    tracker's own masks (_build_sam2_output returns {} for uncached frames). Accept the tracker masks directly.
+    Monkeypatch in our own process only; the sam3 package files are not modified."""
+    cls = type(pred.model); orig = cls._build_sam2_output
+    def patched(self, inference_state, frame_idx, refined_obj_id_to_mask=None):
+        if frame_idx not in inference_state["cached_frame_outputs"]:
+            return dict(refined_obj_id_to_mask) if refined_obj_id_to_mask else {}
+        return orig(self, inference_state, frame_idx, refined_obj_id_to_mask)
+    cls._build_sam2_output = patched

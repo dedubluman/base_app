@@ -1,7 +1,6 @@
 # mask_qa_report
 
-**Status: STOPPED AT THE STEP 0 TIME GATE. The full tracking run was not started, so Steps 2-5 were not done and `graded_video_1080p.mp4` does not exist.**
-Step 1 (grade derivation) is complete and its three deliverables are final. This report covers what was measured.
+**Status: all steps run; `graded_video_1080p.mp4` delivered, with the known problems listed below. Step 0's time gate was passed on your instruction (full CPU run).**
 
 ## Environment and source (guardrails)
 - `nproc` = 4. `free -h`: 15 GiB RAM, 0 swap, no GPU. CPU has AVX512-BF16 and AMX-BF16.
@@ -23,7 +22,7 @@ SAM 3.1 hard-resizes every frame to **1008x1008** before the model sees it (`ima
 
 Keyframe mask agreement vs native input: 720 px mean IoU 0.947 (min 0.903), 80%->88% boundary pixels within 2 px (0.80 at 540, 0.88 at 720); 540 px mean IoU 0.924 (min 0.859). Same compute, worse outlines, so **chosen: native 1232x1078**.
 
-### Projection (exceeds a reasonable budget -> stopped)
+### Projection (the full run was then approved)
 - 324 frames x 31.24 s = **2.8 h** for one pass, before chunk overlap and correction passes.
 - RAM is the second limit: ~40 MB/frame growth on top of ~5.6 GB, so ~100-frame chunks fit; the 300-frame chunks suggested in the plan do not fit in 15 GiB.
 - Realistic total with 4 chunks, overlaps, and up to 3 correction passes on flagged runs: **about 3.2-3.7 h** of CPU, resumable, but background jobs may be stopped between replies.
@@ -63,17 +62,47 @@ The remaining statue error (dE ~4-5) is texture and highlights that Gemini gener
 
 Caveat: the statue LUT tints pure white slightly salmon (1,1,1 -> 1,0.75,0.70), which is what bronze highlights do in the reference, but a diver's white gear inside a statue mask would be tinted too.
 
-## Not done (needs your decision)
-Step 2 (tracking + flags + correction), Step 3 (full-res mask refinement), Step 4 (grade/composite/encode), Step 5 (verification), contact sheet, and `graded_video_1080p.mp4`. Flagged-frame counts, unresolved ranges: **not available**. Nothing here is estimated or faked.
+## Step 2 - tracking (done, with caveats)
+- Chunks (the 300-frame chunks did not fit in 15 GiB; first try of 90-frame chunks was OOM-killed at frame 76 of a chunk, so chunks were reduced to 46 frames and **each chunk runs in its own process**, 8 chunks, 12 statue objects, one object id per statue for the whole clip, no re-ids). Total tracking time 3.1 h:
 
-## Options
-1. **Run the full job as specified on this CPU** (about 3.2-3.7 h, chunked and resumable; I would need to be re-invoked to keep it going).
-2. **GPU machine** (NVIDIA): upstream SAM 3.1 runs unpatched there and should take minutes. Mac: upstream has no MPS path; the CPU port on Apple silicon is untested, so I can't promise a speed-up.
-3. **Fewer statues** (~2.2 s per object per frame): the 6 largest would take ~1.6-1.9 h, but smaller statues would get the background grade.
-4. **Shorter section**, e.g. 100 frames around keyframe 148 (~55 min).
-5. **SAM keyframes + optical-flow bridging** (SAM every ~6th frame, Farneback in between): ~30-40 min, but it departs from "propagate with the SAM video predictor" and needs your sign-off.
-6. "Lower resolution" does **not** help: compute is fixed by the internal 1008x1008 resize.
-Also decide the output frame: 1232x1078 is not 16:9 (options: native-aspect 1080p-high file, or pillarbox to 1920x1080; I will not stretch).
+| chunk | frames | time |
+|---|---|---|
+| C0 | 104-193 | 46 min |
+| F1 | 186-231 | 24 min |
+| F2 | 224-269 | 21 min |
+| F3 | 262-307 | 21 min |
+| F4 | 300-323 | 10 min |
+| B1 | 66-111 | 24 min |
+| B2 | 24-69 | 24 min |
+| B3 | 0-31 | 18 min |
+
+- Chunks after the keyframe chunk C0 (keyframe 148, both directions) are seeded on the overlap frame (8 frames) with point prompts derived from the previous chunk's masks (the multiplex model does not support `add_mask`); in the overlap the earlier chunk's mask is kept.
+- **Two defects found and fixed along the way (both mine):** (1) the first attempt wrote empty masks, because upstream's partial-propagation path only refines cached detector output and discards the tracker's own masks for point-prompted objects; I wrapped `_build_sam2_output` in my own process (`samlib.enable_tracker_only`, upstream files untouched) and re-ran. (2) The Step 0 benchmark counted object ids, not mask areas, but the tracker did run, so its timings stand.
+- No scene cut found in the clip (SSIM-to-frame-148 evolves continuously), so no re-prompt for cuts.
+
+## Step 2.5/2.6 - flags and correction
+Flag thresholds as specified (IoU<0.85, area change>10%, centroid>1.5% width, Farneback-warp IoU<0.80). The "moving non-statue object" test is only a **proxy**: mask pixels whose motion differs from the global seabed (homography) motion. I could not detect fish/divers with a separate model; no fish or diver was visible in the contact-sheet frames.
+- Raw tracking: **72 flagged frames, 237 flag events** (114 object-frame events: **71 explained by the object touching the frame edge** while the camera moves, objects 8 and 10 mostly; **43 remain, in 20 runs / 30 frames**).
+- Correction pass 1 (re-seed flagged objects from the clean preceding frame, re-propagate the run): 77 frames / 272 events (worse; the jump moved one frame later).
+- Correction pass 2 (bidirectional: also propagate back from the next clean frame, crossfade by position): 75 frames / 258 events (no real gain). I stopped there rather than run a third identical-in-kind pass; **the delivered video uses the original, uncorrected tracking masks** because they scored best.
+- **Unresolved runs (frames):** 1-4, 10, 24-25, 31-32, 66, 104, 106-108, 112-113, 150, 167, 170, 194, 200, 203, 206-207, 232, 270, 308, 314-315, 318. Several sit at chunk seams (104-113, 194, 232, 270, 308) and involve small/ambiguous objects 2, 11, 13, 9.
+- Union-of-statues check on the masks (same thresholds): raw 10 flagged frames -> **5 after Step 3 refinement** (24, 104, 194, 232, 308).
+
+## Step 3 - mask refinement
+Per frame: union of object labels, 3x3 opening, components <150 px removed, guided filter (source frame as guide, radius 4 px, cv2.ximgproc), +-2 frame smoothing **of the mask only**, compensated by Farneback flow so the camera motion does not smear edges (weights 1-2-3-2-1), 1 px Gaussian feather, no erosion/dilation. SAM's API only returns binary masks at video resolution (no soft logits), so the soft edge comes from the guided filter. No contact-shadow handling. Final masks stay as 8-bit PNGs in the session scratchpad; the FFV1 mask video was an intermediate (`mask.mkv`) used for the merge.
+
+## Step 4 - render
+Lossless 16-bit RGB FFV1 intermediates (`graded_bg`, `graded_statue`; BT.709 tv->full conversion, `lut3d interp=tetrahedral`), `maskedmerge` (base = background grade, overlay = statue grade, mask = refined mask), then scale to 1234x1080 (native aspect 1232x1078 is not 16:9, **not stretched**; pillarbox to 1920x1080 on request), H.264 CRF 18 preset slow, yuv420p, tagged BT.709 tv, AAC audio stream copied. The same two locked LUTs are used for every frame (no auto white balance/exposure).
+
+## Step 5 - verification (output)
+`graded_video_1080p.mp4`: h264 1234x1080 yuv420p, BT.709 (range tv, transfer bt709, primaries bt709), 324 frames, 29.97 fps (30000/1001), 10.81 s, AAC stereo 44.1 kHz copied (10.82 s), **11,984,248 bytes (11.4 MiB)**, 8.9 Mb/s. Frame count equals the source's 324. Contact sheet of 6 frames (first, middle, last, two flagged, one moving-object-proxy frame): `contact_sheet.jpg`.
+
+## Known problems (what I saw in the contact sheet)
+- **Object 13 (carriage) drifts at the end of the clip:** in the last frame its mask covers only the dark hollow, not the whole carriage, so most of the carriage there gets the background grade.
+- Some small statue fragments are not in any mask (e.g. bottom-left statue pieces in frame 0), so they stay background-graded. Plinth slabs are intentionally background.
+- The grade is a colour-only LUT: bronze/olive tone, but not the generated surface detail of the Gemini reference.
+- Mask-to-statue lock was only checked on 6 frames visually plus the metrics above; I did not review all 324.
+- The statue LUT slightly tints whites; the static LUTs mean there is no flicker from grading, but mask edge jitter at the unresolved runs could still show as small flicker there.
 
 ## Housekeeping
 - A stray log file `/bench2.log` (a few hundred bytes) was created at the filesystem root by an unset shell variable; the safety check blocked my attempt to delete it. Please remove it if you care.
