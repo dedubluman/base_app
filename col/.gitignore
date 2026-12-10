@@ -2,3 +2,4 @@ masks/
 *.out
 *.jsonl
 __pycache__/
+masks_backup/
