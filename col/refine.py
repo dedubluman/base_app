@@ -44,13 +44,26 @@ def main(f0, f1, names, src="col/masks", dst="col/refined"):
         for t in range(1, N):  # flow-aligned consecutive IoU (drift / flicker metric)
             pw = warp(raw[t-1], flows_f[t-1]) > .5; c = raw[t] > .5; u = np.logical_or(pw, c).sum()
             ious.append(float(np.logical_and(pw, c).sum()/u) if u else 1.0)
-        out = []
-        for t in range(N):
-            stack = [raw[t]]
-            if t > 0: stack.append(warp(raw[t-1], flows_f[t-1]))
-            if t < N-1: stack.append(warp(raw[t+1], flows_b[t]))
-            a = np.median(np.stack(stack), 0) if len(stack) == 3 else raw[t]
-            out.append(a)
+        soft = []
+        for f in range(f0, f1):
+            m = cv2.imread(str(REPO/src/name/f"{f:05d}.png"), 0); soft.append(cv2.resize(m, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)/255)
+        R = 3; out = []
+        for t in range(N):                       # flow-aligned, triangular-weighted average of soft masks over +-R frames
+            acc = soft[t].copy(); wsum = 1.0
+            cur = soft[t]
+            for k in range(1, R+1):              # neighbours t-k, warped chain-wise onto frame t
+                if t-k >= 0:
+                    x = soft[t-k]
+                    for j in range(t-k, t): x = warp(x, flows_f[j])
+                    acc += (R+1-k)/(R+1) * x; wsum += (R+1-k)/(R+1)
+                if t+k < N:
+                    x = soft[t+k]
+                    for j in range(t+k-1, t-1, -1): x = warp(x, flows_b[j])
+                    acc += (R+1-k)/(R+1) * x; wsum += (R+1-k)/(R+1)
+            avg = acc / wsum
+            topo = clean(avg, name)              # topology: stray components / holes
+            keep = cv2.dilate(topo, np.ones((7, 7), np.uint8))
+            out.append(avg * keep)
         for t in range(N):
             f = f0 + t; a = cv2.resize(out[t], (W, H), interpolation=cv2.INTER_LINEAR)
             I = cv2.cvtColor(cv2.imread(str(FR/f"{f:05d}.jpg")), cv2.COLOR_BGR2GRAY).astype(np.float32)/255

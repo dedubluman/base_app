@@ -4,23 +4,54 @@
   "mean_warped_iou": 0.971,
   "worst_frame": 3,
   "area_range": [
-   113595,
-   126144
+   115261,
+   125314
+  ],
+  "area_outliers": [],
+  "empty_frames": []
+ },
+ "sculpt_r": {
+  "min_warped_iou": 0.6137,
+  "mean_warped_iou": 0.892,
+  "worst_frame": 3,
+  "area_range": [
+   19021,
+   23153
+  ],
+  "area_outliers": [],
+  "empty_frames": []
+ },
+ "sculpt_ul": {
+  "min_warped_iou": 0.4892,
+  "mean_warped_iou": 0.8101,
+  "worst_frame": 3,
+  "area_range": [
+   10243,
+   14263
+  ],
+  "area_outliers": [],
+  "empty_frames": []
+ },
+ "amph_l": {
+  "min_warped_iou": 0.6956,
+  "mean_warped_iou": 0.8901,
+  "worst_frame": 2,
+  "area_range": [
+   13642,
+   18584
   ],
   "area_outliers": [],
   "empty_frames": []
  },
  "pile": {
   "min_warped_iou": 0.724,
-  "mean_warped_iou": 0.957,
+  "mean_warped_iou": 0.9569,
   "worst_frame": 1,
   "area_range": [
-   120506,
-   160685
+   129330,
+   160360
   ],
-  "area_outliers": [
-   0
-  ],
+  "area_outliers": [],
   "empty_frames": []
  }
 }
