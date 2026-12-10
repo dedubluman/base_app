@@ -81,6 +81,6 @@ def main(f0, f1, names, src="col/masks", dst="col/refined"):
                             worst_frame=f0 + 1 + int(np.argmin(ious)) if ious else None, area_range=[int(ar_.min()), int(ar_.max())],
                             area_outliers=flagged, empty_frames=[f0+i for i in range(N) if areas[i] == 0])
         print(name, report[name], flush=True)
-    (REPO/"col/refine_report.json").write_text(json.dumps(report, indent=1))
+    (REPO/("col/refine_report2.json" if dst != "col/refined" else "col/refine_report.json")).write_text(json.dumps(report, indent=1))
 if __name__ == "__main__":
     f0, f1 = int(sys.argv[1]), int(sys.argv[2]); main(f0, f1, sys.argv[3:] or NAMES)

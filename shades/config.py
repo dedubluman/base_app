@@ -150,7 +150,7 @@ class Encode:
     crf: int = 16
     preset: str = "slow"
     profile: str = "high"
-    dither: bool = True
+    dither: bool = False
 
 
 @dataclass
