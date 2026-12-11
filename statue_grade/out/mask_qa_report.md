@@ -97,12 +97,18 @@ Lossless 16-bit RGB FFV1 intermediates (`graded_bg`, `graded_statue`; BT.709 tv-
 ## Step 5 - verification (output)
 `graded_video_1080p.mp4`: h264 1234x1080 yuv420p, BT.709 (range tv, transfer bt709, primaries bt709), 324 frames, 29.97 fps (30000/1001), 10.81 s, AAC stereo 44.1 kHz copied (10.82 s), **11,984,248 bytes (11.4 MiB)**, 8.9 Mb/s. Frame count equals the source's 324. Contact sheet of 6 frames (first, middle, last, two flagged, one moving-object-proxy frame): `contact_sheet.jpg`.
 
-## Known problems (what I saw in the contact sheet)
-- **Object 13 (carriage) drifts at the end of the clip:** in the last frame its mask covers only the dark hollow, not the whole carriage, so most of the carriage there gets the background grade.
-- Some small statue fragments are not in any mask (e.g. bottom-left statue pieces in frame 0), so they stay background-graded. Plinth slabs are intentionally background.
-- The grade is a colour-only LUT: bronze/olive tone, but not the generated surface detail of the Gemini reference.
-- Mask-to-statue lock was only checked on 6 frames visually plus the metrics above; I did not review all 324.
-- The statue LUT slightly tints whites; the static LUTs mean there is no flicker from grading, but mask edge jitter at the unresolved runs could still show as small flicker there.
+## Defect-fix pass (after delivery)
+SAM lost three statues that are static on the seabed when they crossed the frame edge or went into shadow. Fix: take a well-segmented SAM mask from a reference frame and warp it forward/backward with chained SIFT+RANSAC homographies (ROI-restricted). It replaces SAM only where SAM had collapsed; everything else keeps the SAM mask. Contours checked visually on 6 frames per object.
+- **Object 13 (carriage):** frames 193-323 from reference frame 170 (SAM collapsed to the dark hollow).
+- **Object 10 (bottom-left horse):** frames 193-323 from reference 160 and frames 0-28 from reference 40 (SAM covered only the head/a fragment; area now 36k-91k px, continuous).
+- **Object 9 (centre statue):** frames 193-235 from reference 170 (SAM covered only the head and upper body).
+- Re-refined (Step 3), re-rendered (Step 4). Union-mask area: largest frame-to-frame change 10.1% (frame 103, a SAM object entering the frame), none elsewhere above 8%.
+
+## Known problems
+- Warped masks inherit the reference mask's outline: object 9's tail tip is included in 193-235 and not afterwards (small step at frame 236, softened by the 5-frame mask smoothing). Objects 9/10/13 warps accumulate small error over 100+ frames (parallax of the 3D relief); edges can be a few px off.
+- Object 11 is empty after frame ~180 and some small statue fragments are in no mask, so they stay background-graded. Plinth slabs are intentionally background.
+- The grade is a colour-only LUT: bronze/olive tone, but not the generated surface detail of the Gemini reference. The statue LUT slightly tints whites.
+- Mask-to-statue lock was checked on 6 frames visually plus metrics; I did not review all 324. The earlier unresolved flag runs (e.g. 104-114, 308-318) were not re-triaged.
 
 ## Housekeeping
 - A stray log file `/bench2.log` (a few hundred bytes) was created at the filesystem root by an unset shell variable; the safety check blocked my attempt to delete it. Please remove it if you care.
