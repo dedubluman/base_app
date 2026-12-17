@@ -12,7 +12,8 @@ from .common import *
 OUT_W, OUT_H = 1080, 1920
 ASPECT = OUT_W / OUT_H           # 0.5625
 MARGIN = 0.07                    # total stabilisation margin (fraction of frame size; half per side)
-HC_MIN = 1920.0                  # 1:1 pixels
+UPSCALE_MAX = 1.35              # allowed Lanczos up-scale of the far, small diver (then the usual final sharpen)
+HC_MIN = 1920.0 / UPSCALE_MAX   # min crop height in source px (1422 -> 1.35x up-scale to 1080x1920)
 HC_MAX = FULL_H * (1 - MARGIN)   # max crop height keeping the margin (3125 px -> 1758x3125)
 
 
@@ -108,14 +109,15 @@ def diver_stats(masks_bool_list):
 
 
 # ---------------------------------------------------------------- 3. L1 crop path
-def l1_path(targets, lo, hi, weights, dmax_hc=None, w_fit=None, orders=(1, 2, 3), lams=(1.0, 8.0, 40.0), smooth_mult=(1.0, 1.0, 1.0)):
+def l1_path(targets, lo, hi, weights, dmax_hc=None, w_fit=None, orders=(1, 2, 3), lams=(1.0, 8.0, 40.0), smooth_mult=(1.0, 1.0, 1.0), under_hc=0.0):
     """Joint LP over 3 series (cx, cy, hc). Variables: p (3T) + slack for |p - tgt| and |D^k p| terms.
     Hard constraints: crop rectangle inside valid region (lo/hi per frame are rects [x_lo,x_hi,y_lo,y_hi]),
-    and |hc_t - hc_{t-1}| <= dmax_hc."""
+    and |hc_t - hc_{t-1}| <= dmax_hc. under_hc > 0 adds an extra cost on a crop SMALLER than the hc target
+    (arms / fingertips cut off) on top of the symmetric |p - tgt| fit."""
     T = targets.shape[0]
     nv = 3 * T
-    # unknown vector: [p (3T) | e_fit (3T) | e_k (3T each order)]
-    n_e = [3 * T] + [3 * (T - k) for k in orders]
+    # unknown vector: [p (3T) | e_fit (3T) | e_k (3T each order) | e_under (T)]
+    n_e = [3 * T] + [3 * (T - k) for k in orders] + [T]
     off = [nv]
     for ne in n_e:
         off.append(off[-1] + ne)
@@ -149,6 +151,11 @@ def l1_path(targets, lo, hi, weights, dmax_hc=None, w_fit=None, orders=(1, 2, 3)
                 ent = [(s * T + t + j, coef[j]) for j in range(k + 1)]
                 add(ent + [(e, -1)], 0.0)
                 add([(i, -v) for i, v in ent] + [(e, -1)], 0.0)
+    if under_hc > 0:
+        for t in range(T):
+            e = off[len(orders) + 1] + t
+            c[e] = under_hc
+            add([(2 * T + t, -1), (e, -1)], -targets[t, 2])             # tgt_hc - hc_t <= e_under
     A_ub = sp.csr_matrix((vals, (rows, cols)), shape=(r, ntot)); b_ub = np.array(rhs)
     # geometric constraints (all linear in cx, cy, hc)
     g_rows, g_cols, g_vals, g_rhs = [], [], [], []

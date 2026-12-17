@@ -20,7 +20,7 @@ for i in frames:
     rgb = load16(DEN16 / f"{i:04d}.png")[y0:y1, x0:x1]
     A, D = DZ_.get(i)
     ad = PR.diver_alpha_full(i)[y0:y1, x0:x1]
-    g = GR.grade(rgb, A, D, P, ad, roi=(x0, y0, x1, y1), full_hw=(FULL_H, FULL_W), dbar=float(DBAR[i]))
+    g = GR.grade(rgb, A, D, P, ad, roi=(x0, y0, x1, y1), full_hw=(FULL_H, FULL_W), dbar=float(DBAR[i]), far=PR.far_args(i))
     M2 = M.copy(); M2[0, 2] -= x0; M2[1, 2] -= y0
     crop = CM.render_crop(g, M2)                      # the ONE resample
     crop = GR.apply_vignette(crop, P["V"])            # vignette re-applied in output-frame coordinates

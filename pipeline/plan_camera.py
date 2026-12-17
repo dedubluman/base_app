@@ -12,6 +12,7 @@ LAMS = (1.0, 8.0, 40.0)
 W_CX, W_CY, W_HC = 1.0, 0.8, 1.0
 SMOOTH_MULT = (1.0, 1.0, 0.3)
 DMAX_HC = 22.0                   # px / source frame (~0.9 %/frame, ~13 %/s at 2500 px)
+UNDER_HC = 0.3                   # extra cost on a crop smaller than the target (cut-off arms)
 FILL = 0.62                      # target diver height / crop height
 
 
@@ -55,7 +56,7 @@ def main(win=31):
         txs, tys = tf(B, s["tx"], s["ty"])
         bcx, bcy = tf(B, (s["x0"] + s["x1"]) / 2, (s["y0"] + s["y1"]) / 2)
         hc_h = bh_s[f] / FILL
-        hc_w = 1.08 * bw_s[f] / CM.ASPECT
+        hc_w = 1.12 * bw_s[f] / CM.ASPECT
         tgt[f] = [txs, 0.5 * tys + 0.5 * bcy, np.clip(max(hc_h, hc_w), CM.HC_MIN, CM.HC_MAX)]
         q = np.array([[0, 0, 1], [FULL_W, 0, 1], [0, FULL_H, 1], [FULL_W, FULL_H, 1]]) @ B.T
         mx, my = CM.MARGIN / 2 * FULL_W, CM.MARGIN / 2 * FULL_H
@@ -63,7 +64,7 @@ def main(win=31):
         hi.append((min(q[1, 0], q[3, 0]) - mx, min(q[2, 1], q[3, 1]) - my))
     # zoom target: widen spikes into short plateaus (arm-spread events) before the LP
     tgt[:, 2] = gaussian_filter1d(maximum_filter1d(tgt[:, 2], 9, mode="nearest"), 3.0, mode="nearest")
-    p = CM.l1_path(tgt, lo, hi, weights=(W_CX, W_CY, W_HC), dmax_hc=DMAX_HC, lams=LAMS, smooth_mult=SMOOTH_MULT)
+    p = CM.l1_path(tgt, lo, hi, weights=(W_CX, W_CY, W_HC), dmax_hc=DMAX_HC, lams=LAMS, smooth_mult=SMOOTH_MULT, under_hc=UNDER_HC)
     Ms = [CM.out_to_src(Bs[f], *p[f]) for f in range(T)]
     # diagnostics
     d1 = np.abs(np.diff(p, axis=0)); d2 = np.abs(np.diff(p, 2, axis=0)); d3 = np.abs(np.diff(p, 3, axis=0))

@@ -14,7 +14,7 @@ for k in (1, 2):
     rgb = load16(DEN16 / f"{idx:04d}.png")
     A, D = DZ_.get(idx)
     ad = PR.diver_alpha_full(idx)
-    out = GR.grade(rgb, A, D, P, ad, dbar=float(PR.dbar_all()[idx]))
+    out = GR.grade(rgb, A, D, P, ad, dbar=float(PR.dbar_all()[idx]), far=PR.far_args(idx))
     out = GR.apply_vignette(out, P["V"])               # full-frame vignette, as in the reference
     save16(WORK / f"anchor_out_{k}.png", out)
     small = np.clip(cv2.resize(out, (GF.RW, GF.RH), interpolation=cv2.INTER_AREA), 0, 1)

@@ -40,3 +40,19 @@ def dbar_all():
 def diver_alpha_full(i):
     """full-resolution soft diver alpha (uint8) from the MatAnyone 2 stage"""
     return cv2.imread(str(MAT_MASKS / f"{i:05d}.png"), 0)
+
+
+def far_args(i):
+    """per-frame far-segment skin normalisation (see skin_far.py): dict(mu, delta, phi) or None. phi = 1 up to frame f0,
+    smoothstep to 0 at f1, so the close-up frames keep the original fitted mapping."""
+    p = WORK / "skin_far.npy"
+    if not p.exists():
+        return None
+    gp = json.loads((WORK / "grade_params.json").read_text())
+    f0, f1 = gp["far_frames"]
+    x = np.clip((i - f0) / (f1 - f0), 0, 1)
+    phi = 1.0 - x * x * (3 - 2 * x)
+    if phi <= 0:
+        return None
+    v = np.load(p)[i]
+    return dict(mu=v[:2].tolist(), delta=v[2:4].tolist(), phi=float(phi))

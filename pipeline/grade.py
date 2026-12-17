@@ -73,7 +73,7 @@ def skin_weight(lab, alpha_d, full_w=None):
 D_REF = 0.55      # haze level at which the skin offset c*(D - D_REF) vanishes
 
 
-def apply_skin(out, alpha_d, sk, full_w=None, dbar=None, return_w=False):
+def apply_skin(out, alpha_d, sk, full_w=None, dbar=None, far=None, return_w=False):
     """Lab affine x' = M x + o (fitted so the graded skin matches the reference skin mean and spread on both anchors),
     blended in by w = alpha_inside x skin_key. Applied as an RGB delta so the Lab round trip adds no bias elsewhere."""
     lab = to_lab(out)
@@ -83,6 +83,17 @@ def apply_skin(out, alpha_d, sk, full_w=None, dbar=None, return_w=False):
     if dbar is not None and "c" in sk:      # per-frame haze-dependent offset: the reference warms skin however hazy it is
         lo, hi = sk.get("drange", (0.0, 1.0))                              # never extrapolate beyond the two fitted anchors
         tgt = tgt + (float(np.clip(dbar, lo, hi)) - D_REF) * np.array(sk["c"], np.float32)
+    if far is not None and far["phi"] > 0 and "far_target" in sk:
+        # far segment: a*/b* only. Normalise the frame's own key-weighted mean (mu) onto the reference skin mean for this haze
+        # level (interpolated between the two anchors), keep the fitted slope; delta = closed-loop residual (floor / clip).
+        # Luminance (tgt[..., 0]) keeps the fitted mapping above.
+        ft = sk["far_target"]
+        u = float(np.clip((float(dbar) - ft["d"][0]) / (ft["d"][1] - ft["d"][0]), 0.0, 1.0)) if dbar is not None else 1.0
+        T = (1 - u) * np.array(ft["ab"][0], np.float32) + u * np.array(ft["ab"][1], np.float32)
+        slope = np.array([M[1, 1], M[2, 2]], np.float32)
+        far_ab = T + slope * (lab[..., 1:3] - np.array(far["mu"], np.float32)) + np.array(far["delta"], np.float32)
+        ph = float(far["phi"])
+        tgt[..., 1:3] = (1 - ph) * tgt[..., 1:3] + ph * far_ab
     if "a_floor" in sk:                      # skin is never green: soft floor on the target a* (identity well above it)
         af = float(sk["a_floor"]); tgt[..., 1] = af + 1.5 * np.logaddexp(0.0, (tgt[..., 1] - af) / 1.5)
     lab2 = lab + w[..., None] * (tgt - lab)
@@ -124,7 +135,7 @@ def scurve(y, s, pivot=0.30):
     return (1 - s) * y + s * ys
 
 
-def grade(rgb, A, D, P, alpha_d=None, roi=None, full_hw=None, dbar=None):
+def grade(rgb, A, D, P, alpha_d=None, roi=None, full_hw=None, dbar=None, far=None):
     """rgb: denoised frame (float32 RGB). P: params dict. Returns graded float32.
     The look = dehaze + paired-reference LUT + clarity/S-curve + highlight split-tone (all global); the only mask-driven
     step is the skin Lab correction = soft alpha (pulled inward) x skin hue/sat key - nothing is mask-driven on water or rocks."""
@@ -141,7 +152,7 @@ def grade(rgb, A, D, P, alpha_d=None, roi=None, full_hw=None, dbar=None):
         out = split_tone(out, P["split"])
     sec = P.get("secondary")
     if sec and alpha_d is not None:
-        out = apply_skin(out, alpha_d, sec["skin"], full_w=Wf, dbar=dbar)
+        out = apply_skin(out, alpha_d, sec["skin"], full_w=Wf, dbar=dbar, far=far)
     return out.astype(np.float32)
 
 
