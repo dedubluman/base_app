@@ -19,7 +19,7 @@ DEF = {"kr": 1.0, "kb": 1.0, "kap": 0.3, "Moff": [0.0] * 6, "YK": (3.2 * (XK - n
        # local touches
        "op_skin": 0.5, "op_col": 0.5, "op_hair": 0.35, "op_mask": 0.35, "op_shorts": 0.35, "op_fins": 0.35, "op_watch": 0.35,
        "mask_lift": 8.0, "sh_lift": 10.0, "sh_floor": 2.5, "ceil_mask": 83.0, "ceil_shorts": 84.0, "ceil_fins": 83.0, "ceil_watch": 75.0, "tgT_skin": 1.9, "tgT_hair": 1.5, "tgT_mask": 1.0, "tgT_shorts": 1.6, "tgT_fins": 1.2, "tg0_skin": 2.0, "tg1_skin": 40.0, "tg0_hair": 2.0, "tg1_hair": 40.0, "tg0_mask": 1.5, "tg1_mask": 20.0, "tg0_shorts": 3.0, "tg1_shorts": 50.0, "tg0_fins": 2.0, "tg1_fins": 30.0,
-       "sk_lift": 16.0, "sk_warm_b": 3.0, "sk_cool_b": -6.0, "sk_warm_a": 2.0, "hair_lift": 12.0, "mask_knee": 55.0, "mask_comp": 0.3, "tex_skin": 2.4, "tex_hair": 3.0, "tex_shorts": 5.0, "tex_fins": 3.0, "col_Lgain": 2.4, "col_Loff": 8.5, "col_Lcap": 24.0, "col_op": 0.92, "sh_deepen": 3.0, "sh_folds": 1.5,
+       "sk_lift": 16.0, "sk_warm_b": 3.0, "sk_cool_b": -6.0, "sk_warm_a": 2.0, "hair_lift": 12.0, "mask_knee": 55.0, "mask_comp": 0.3, "tex_skin": 2.4, "tex_hair": 3.0, "tex_shorts": 5.0, "tex_fins": 3.0, "col_Lgain": 2.4, "col_Loff": 5.5, "col_Lcap": 24.0, "col_op": 0.92, "sh_deepen": 3.0, "sh_folds": 1.5,
        "ds_knee": 55.0, "fin_sheen": 8.0, "fin_lift": 14.0, "fin_knee": 55.0, "watch_cap": 55.0, "col_warm_b": 8.0, "col_warm_a": 2.5, "col_cool_b": 6.0, "col_top": 8.0, "col_tex": 0.65, "col_side": 5.0, "col_round": 2.5, "col_mid": 0.0, "col_ratio": 1.0, "sk_tex": 0.3, "dv_tex": 0.3,
        "clar_dv": 0.22, "clar_col": 0.28, "wrap": 0.2, "wrap_px": 5.0, "wrap_sig": 14.0, "sharp_amt": 0.6, "sharp_sig": 0.9, "sharp_thr": 0.004, "fall_dv": 0.0, "grain": 1.8}
 P = dict(DEF)
@@ -176,8 +176,8 @@ def col_touch_win(lab, m, Ls):
     w_ = m.shape[1]; mk = m > 0.5; anyr = mk.any(1); xmin = np.where(anyr, np.argmax(mk, 1), 0).astype(np.float32); xmax = np.where(anyr, w_ - 1 - np.argmax(mk[:, ::-1], 1), 0).astype(np.float32)
     vr = anyr.astype(np.float32); sm = lambda a_: gaussian_filter1d(a_ * vr, 6.0) / np.maximum(gaussian_filter1d(vr, 6.0), 1e-3)
     mid = sm((xmin + xmax) / 2); hw = np.maximum(sm((xmax - xmin) / 2), 10.0); cc = np.clip((np.arange(w_, dtype=np.float32)[None, :] - mid[:, None]) / hw[:, None], -1.2, 1.2)
-    side = (-P["col_side"] * cc - P["col_round"] * np.abs(cc) ** 3) * ss(4, 16, Llf)
-    Lc0 = P["col_Loff"] + P["col_Lgain"] * Llf + P["col_top"] * (1 - t) ** 1.5 * ss(4, 16, Llf) + side + P["clar_col"] * local_lc(Llf, m, 18.0) + P["col_mid"] * (Llf - nc(Llf, mm, 5.0))
+    side = (-P["col_side"] * cc - P["col_round"] * np.abs(cc) ** 3)
+    Lc0 = P["col_Loff"] + P["col_Lgain"] * Llf + P["col_top"] * (1 - t) ** 1.5 + side + P["clar_col"] * local_lc(Llf, m, 18.0) + P["col_mid"] * (Llf - nc(Llf, mm, 5.0))
     # controlled amount of the source's own high-pass: solve for the gain a so that the sigma-2 high-pass energy of the graded column = col_ratio x that of the source
     inner = cv2.erode((m > 0.98).astype(np.uint8), np.ones((11, 11), np.uint8)) > 0; a = P["col_tex"]
     if inner.sum() > 2500:
