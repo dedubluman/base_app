@@ -7,12 +7,12 @@ from pathlib import Path
 from scipy.ndimage import gaussian_filter1d
 cv2.setNumThreads(os.cpu_count())
 W = Path("/home/user/base_app/work"); OW, OH = 1080, 1920
-LOOK = json.load(open(W / "look.json")); MD = W / "masks_final"; CACHE = W / "grade_cache"; CACHE.mkdir(exist_ok=True)
+LOOK = json.load(open(W / "look.json")); MD = W / os.environ.get("MASKS_DIR", "masks_final2"); CACHE = W / "grade_cache"; CACHE.mkdir(exist_ok=True)
 PRM = {"wb_pow": 0.55, "wb_max": 4.0, "omega": 0.55, "t0": 0.30, "dehaze_diver": 0.4, "scurve": 0.22,
        "k_base": 1.0, "g_mid": 2.6, "g_hi": 0.9, "core": 0.28, "ray_top_boost": 0.8,
        "clar_dv": 0.45, "dv_sh0": 62.0, "dv_sh1": 0.7, "dv_smooth": 0.15, "dv_gf_eps": 0.02, "clar_col": 0.6, "tex_col": 0.25, "col_smooth": 0.9, "col_gf_eps": 0.02, "clar_water": 0.04, "sharp_dv": 0.35, "sharp_col": 0.45,
        "grain": 1.8, "vig_strength": 1.4, "vig_floor": 0.0016, "depth_gain": 1.3, "g_ray": 6.0, "kappa_dv": 0.55, "kappa_col": 0.6, "dv_fall": 0.10, "dv_relight_max": 14.0, "dv_shadow_detail": 0.6, "dv_lift": 7.0, "dv_sh2": 72.0, "dv_G0": 38.0, "dv_Gs": 1.5, "col_G0": 14.0, "col_Gs": 1.0, "stone_amp": 0.30, "col_top": 0.9, "wrap_dv": 0.6, "a_mod": 0.9, "wrap_col": 1.0, "vig_v0": -0.08, "vig_u0": 0.0,
-       "op_hair": 0.75, "op_mask": 0.85, "op_shorts": 0.8, "op_fins": 0.75, "op_watch": 0.9, "hair_lift": 3.2, "hair_detail": 0.9, "mask_knee": 44.0, "mask_comp": 0.35, "sh_deepen": 3.0, "sh_folds": 1.1, "ds_cap": 68.0, "fin_sheen": 6.0, "sharp_fin": 0.5, "wrap_fin_cut": 0.8, "watch_cap": 60.0,
+       "op_skin": 1.0, "sk_lift": 9.0, "op_hair": 0.75, "op_mask": 0.85, "op_shorts": 0.8, "op_fins": 0.75, "op_watch": 0.9, "hair_lift": 3.2, "hair_detail": 0.9, "mask_knee": 44.0, "mask_comp": 0.35, "sh_deepen": 3.0, "sh_folds": 1.1, "ds_cap": 68.0, "fin_sheen": 6.0, "sharp_fin": 0.5, "wrap_fin_cut": 0.8, "watch_cap": 60.0,
        "trim_water_L": [0, 0, 0], "trim_water_a": 0.0, "trim_water_b": 0.0, "trim_col": [0, 0, 0], "trim_dv": [0, 0, 0], "col_warm": 1.0, "dv_L_gain": 1.0}
 if (W / "grade_params.json").exists(): PRM.update(json.load(open(W / "grade_params.json")))
 def s2l(x): return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
@@ -27,6 +27,12 @@ def blur_big(x, s):
     if f == 1: return gb(x, s)
     sm = cv2.resize(x, (OW // f, OH // f), interpolation=cv2.INTER_AREA); return cv2.resize(gb(sm, s / f), (OW, OH), interpolation=cv2.INTER_CUBIC)
 def nconv(x, m, s): return blur_big(x * m, s) / (blur_big(m, s) + 1e-4)
+def nconv_ms(x, m, fallback, sigs=(16.0, 48.0, 140.0), thr=0.03):
+    """multi-scale normalised convolution: finest scale with enough support wins (no collapse to 0 where the mask support is far away)"""
+    out = np.zeros_like(x); rem = np.ones_like(x)
+    for s in sigs:
+        den = blur_big(m, s); cf = np.clip(den / thr, 0, 1); out += rem * cf * (blur_big(x * m, s) / np.maximum(den, 1e-6)); rem = rem * (1 - cf)
+    return out + rem * fallback
 USE_PARTS = os.environ.get("USE_PARTS", "1") == "1"
 FD = os.environ.get("FRAMES_DIR", "frames_I")
 def frame_i(j): return cv2.imread(str(W / f"{FD}/{j:04d}.png"), cv2.IMREAD_UNCHANGED)[..., ::-1].astype(np.float32) / 65535.
@@ -125,6 +131,8 @@ def part_grade(Ldm, aD, bD, Ld_dv, PA, ad):
     def put(k, Lk, ak, bk):
         w = PRM["op_" + k] * p[k]; L[...] += w * (Lk - Ldm); a[...] += w * (ak - aD); b[...] += w * (bk - bD)
     gA, gB = tab(Ldm, GL_A), tab(Ldm, GL_B); one = lambda x: np.maximum(x, 1e-3)
+    # skin: shadow toe lifted a little (no crushed brown blocks under the arms / legs), chroma untouched (teal ambient in the deepest shadows, warm above)
+    put("skin", Ldm + PRM["sk_lift"] * (1 - smoothstep(12, 46, Ldm)), aD, bD)
     # hair: deep but detailed blacks (toe lifted slightly, strand texture kept), teal-neutral
     h = p["hair"]
     Lh = Ldm + PRM["hair_lift"] * (1 - smoothstep(3, 20, Ldm)) + PRM["hair_detail"] * (Ld_dv - nconv(Ld_dv, one(h), 2.2)) * (1 - smoothstep(30, 50, Ldm))
@@ -186,7 +194,7 @@ def grade_frame(Ld, ad, ac, j, STAT, Asrc=None, PA=None):
     rays = np.where(mid > 0, mid, 0.6 * mid) * (1 + PRM["ray_top_boost"] * topf)
     r2 = np.maximum(nconv(Ld, aw, 12.0) - nconv(Ld, aw, 70.0), 0) * (1 - smoothstep(0.04, 0.8, VV))      # luminance-keyed god-ray beams (source animation kept)
     Lw = Lw0 + PRM["k_base"] * comp * (base - bm) + PRM["g_mid"] * comp * rays + PRM["g_ray"] * comp * r2 + PRM["g_hi"] * comp * core(hi, PRM["core"])
-    if far.sum() > 1000: Lw = Lw + nearw * (nconv(Lw, far, 16.0) - Lw)                                       # smooth continuation of the final water level into the subject surround
+    if far.sum() > 1000: Lw = Lw + nearw * (nconv_ms(Lw, far, Lw) - Lw)                                       # smooth continuation of the final water level into the subject surround
     aW = TA + PRM["trim_water_a"]; bW = TB + PRM["trim_water_b"]
     # ---------------- columns: shared global tone (G) + subject-specific stone grade (S) at kappa_col, golden ochre, top-lit, stone texture
     Lc = Ld_col + PRM["clar_col"] * (Ld_col - nconv(Ld_col, np.maximum(ac, 1e-3), 22.0)) + PRM["tex_col"] * (Ld_col - nconv(Ld_col, np.maximum(ac, 1e-3), 2.5)) * 0.5
@@ -236,7 +244,8 @@ def grade_frame(Ld, ad, ac, j, STAT, Asrc=None, PA=None):
     return out, aw
 def sharpen(out, ad, ac, PA=None):
     Y = out @ np.array([.2126, .7152, .0722], np.float32); d = Y - gb(Y, 1.1)
-    w = PRM["sharp_dv"] * ad + PRM["sharp_col"] * ac + (PRM["sharp_fin"] * PA[4] if PA is not None else 0); add = np.clip(d * w * 1.0, -0.05, 0.05)           # halo limiter
+    inner = smoothstep(0.75, 0.98, ad)                                                                           # no sharpening on the partial-alpha edge pixels (no bright edge line vs water)
+    w = PRM["sharp_dv"] * ad * inner + PRM["sharp_col"] * ac + (PRM["sharp_fin"] * PA[4] * inner if PA is not None else 0); add = np.clip(d * w * 1.0, -0.05, 0.05)           # halo limiter
     return np.clip(out + add[..., None], 0, 1)
 def finish(out, j):
     rng = np.random.default_rng(1234 + j)

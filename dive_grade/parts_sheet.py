@@ -25,7 +25,7 @@ def pick():
     return sorted(out[:8])
 js = [int(x) for x in sys.argv[1].split(",")] if len(sys.argv) > 1 else pick()
 tiles = []; TW = 360
-d = [cv2.imread(str(W / f"masks_final/{j:04d}_d.png"), 0) > 127 for j in js]
+d = [cv2.imread(str(W / f"masks_final2/{j:04d}_d.png"), 0) > 127 for j in js]
 ys0 = min(np.nonzero(m.any(1))[0].min() for m in d) - 20; ys1 = max(np.nonzero(m.any(1))[0].max() for m in d) + 20
 xs0 = min(np.nonzero(m.any(0))[0].min() for m in d) - 20; xs1 = max(np.nonzero(m.any(0))[0].max() for m in d) + 20
 ys0, xs0, ys1, xs1 = max(ys0, 0), max(xs0, 0), min(ys1, 1920), min(xs1, 1080)

@@ -29,7 +29,8 @@ def raw(name, i):
     _cache[key] = (ms, [float(p) for p in P], (int(x0), int(y0), int(x1), int(y1)))
     return _cache[key]
 
-MINA = {"mask": 300, "watch": 40}
+FLOOR = {"hair": 0.95, "mask": 0.75, "watch": 0.8}
+MINA = {"hair": 300, "mask": 300, "watch": 40}
 def union_raw(name, i):
     ms, ps, box = raw(name, i)
     if not ms: return np.zeros((1920, 1080), bool), 0.0
@@ -37,7 +38,7 @@ def union_raw(name, i):
     return u, (float(np.max(pr)) if pr else 0.7)
 _fill = {}
 def union(name, i):
-    """raw union mask; for the small parts (dive mask, watch) frames where SAM lost the object are filled from the nearest detected frames (DIS flow, distance-weighted)"""
+    """raw union mask; for the small parts (hair, dive mask, watch) frames where SAM lost the object are filled from the nearest detected frames (DIS flow, distance-weighted)"""
     u, p = union_raw(name, i)
     if name not in MINA or u.sum() >= MINA[name]: return u, p
     if (name, i) in _fill: return _fill[(name, i)]
@@ -77,7 +78,7 @@ def warp_to(frameI_g, frameD_g, masks_f32, box):
 
 def build_one(j):
     jj, i0, i1, fr, _ = meta[j]
-    d = cv2.imread(str(W / f"masks_final/{j:04d}_d.png"), 0).astype(np.float32) / 255.
+    d = cv2.imread(str(W / f"masks_final2/{j:04d}_d.png"), 0).astype(np.float32) / 255.
     box0 = bbox_of(d > 0.05, 70)
     imI = load_img(W / f"frames_I/{j:04d}.png"); gI = gray8(imI)
     rgb = np.clip(imI[..., ::-1] / 65535., 0, 1).astype(np.float32); guide = np.ascontiguousarray(rgb)
@@ -90,6 +91,8 @@ def build_one(j):
             u, p = union(RAWNAME[k], i); ms.append(u.astype(np.float32)); pr.append(p)
         wm, fm = warp_to(gI, gD, ms, box0); flowmag.append(fm)
         for k, m, p in zip(PART_ORDER, wm, pr): P[k] += w * m; conf[k] += w * p
+    for k, fl_ in FLOOR.items():     # flow-filled / partly detected small parts must still beat the whole-body 'skin' object where they are present
+        if P[k].max() > 0.5: conf[k] = max(conf[k], fl_)
     # --- coverage of the diver mask by the raw (warped) part union, before any fill
     dm = d > 0.5; cover = np.any([P[k] > 0.5 for k in PART_ORDER], 0)
     cov = float((cover & dm).sum() / max(dm.sum(), 1))

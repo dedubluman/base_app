@@ -7,13 +7,16 @@ import parts_build as PB
 from sam_parts import install_cache
 W = REPO / "work"; O = W / "parts_raw"
 fl = json.load(open(W / "parts_fin_flags.json")); frames = fl["frames"]; A = np.array(fl["areas"])
-pred = load_predictor(); C = install_cache(pred); log = []
+todo = [int(x) for x in os.environ["FIX_FRAMES"].split(",")] if os.environ.get("FIX_FRAMES") else frames
+try: log = [r for r in json.load(open(W / "parts_fix.json")) if r["i"] not in todo]
+except Exception: log = []
+pred = load_predictor(); C = install_cache(pred)
 def fin_areas(u):
     lab, n = ndi.label(u); sz = ndi.sum(u, lab, range(1, n + 1)) if n else np.array([])
     keep = [k + 1 for k in np.argsort(-sz)[:2] if sz[k] > 400]
     cx = sorted([(ndi.center_of_mass(u, lab, k)[1], float(sz[k - 1])) for k in keep])
     a = [s for _, s in cx[:2]] + [0.0] * (2 - len(cx[:2])); return a
-for i in frames:
+for i in todo:
     nb = [x for x in range(max(i - 2, 0), min(i + 3, 115)) if x != i and x not in frames]
     if not nb: nb = [x for x in range(max(i - 3, 0), min(i + 4, 115)) if x != i]
     med = np.median(A[nb], 0); z = np.load(O / f"fin_{i:03d}.npz"); x0, y0, x1, y1 = [int(v) for v in z["box"]]
