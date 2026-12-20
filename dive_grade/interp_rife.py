@@ -36,19 +36,22 @@ def qa():
     rows = np.array(rows); np.save(W / "rife_qa.npy", rows)
     print("[rife-qa] diver-box MAE (8-bit levels): median %.2f p90 %.2f max %.2f ; whole-frame median %.2f ; max flow px median %.1f max %.1f" % (np.median(rows[:, 2]), np.percentile(rows[:, 2], 90), rows[:, 2].max(), np.median(rows[:, 1]), np.median(rows[:, 4]), rows[:, 4].max()))
 
+# RIFE v4.26's timestep is not linear: the output snaps to img0 for tau<=0.13 and to img1 for tau>=0.85 (measured on 22+8 pairs: appearance progress
+# p = MAD(S,A)/(MAD(S,A)+MAD(S,B)), std over pairs <= 0.02).  Left uncorrected, every 5th output frame of a 0.4x slow-motion segment is a duplicate
+# (periodic dip).  tau_of(t) inverts the measured curve so that the output progress is linear in t.
+TAU_PTS = [0.12, 0.13, 0.14, 0.16, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.82, 0.84, 0.85, 0.86, 0.88]
+P_PTS   = [0.00, 0.01, 0.05, 0.10, 0.15, 0.19, 0.25, 0.29, 0.34, 0.41, 0.50, 0.58, 0.65, 0.70, 0.76, 0.81, 0.87, 0.89, 0.92, 0.98, 0.99, 1.00]
+def tau_of(t): return float(np.interp(t, P_PTS, TAU_PTS))
 def run():
     P = json.load(open(W / "plan.json")); fj = np.array(P["fj"]); (W / "frames_I").mkdir(exist_ok=True); meta = []
     cache = {}; t0 = time.time()
     for j, f in enumerate(fj):
         i0 = int(np.floor(f + 1e-6)); fr = f - i0
-        if fr < 0.03 or i0 >= N - 1:
-            i = min(N - 1, i0 + (1 if fr > 0.97 else 0)); x = load(i); meta.append([j, i, i, 0.0, True])
-        elif fr > 0.97:
-            x = load(i0 + 1); meta.append([j, i0 + 1, i0 + 1, 0.0, True])
-        else:
-            if i0 not in cache or (i0 + 1) not in cache: cache = {i0: cache[i0] if i0 in cache else load(i0), i0 + 1: load(i0 + 1)}
-            x, _ = interp(cache[i0], cache[i0 + 1], fr); meta.append([j, i0, i0 + 1, float(fr), False])
+        if i0 >= N - 1: i0, fr = N - 2, 1.0                                    # last frame: end of the last pair
+        if i0 not in cache or (i0 + 1) not in cache: cache = {i0: cache[i0] if i0 in cache else load(i0), i0 + 1: load(i0 + 1)}
+        x, _ = interp(cache[i0], cache[i0 + 1], tau_of(fr))                    # EVERY output frame (also the ones on a source frame) is synthesised the same way
+        meta.append([j, i0, i0 + 1, float(fr), bool(fr < 1e-6)])
         save(x, W / f"frames_I/{j:04d}.png")
         if j % 20 == 0: print(f"[rife] {j}/{len(fj)} {time.time()-t0:.0f}s", flush=True)
-    json.dump(meta, open(W / "interp_meta.json", "w")); print("[rife] done", len(fj), "frames; real:", sum(m[4] for m in meta), "interpolated:", sum(not m[4] for m in meta), flush=True)
+    json.dump(meta, open(W / "interp_meta.json", "w")); print("[rife] done", len(fj), "frames, all synthesised with the corrected timestep", flush=True)
 if __name__ == "__main__": {"qa": qa, "run": run}[sys.argv[1]]()

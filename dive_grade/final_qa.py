@@ -9,17 +9,17 @@ def panel():
     g = cv2.resize(g, (int(OW * h / OH), h), interpolation=cv2.INTER_AREA); u = cv2.resize(u, (int(OW * h / OH), h), interpolation=cv2.INTER_AREA)
     pan = np.hstack([ref, g, u]); cv2.imwrite(str(W / "final_panel.jpg"), pan, [cv2.IMWRITE_JPEG_QUALITY, 88]); print("[qa] panel", pan.shape)
 def regions(frames=(20, 50, 100)):
-    tg = targets(); rows = {}
+    tg = targets(); tr = targets_ref(); rows = {}
     for k in frames:
         j = C.jfor(k); ad, ac = masks(j); g = cv2.imread(str(W / f"frames_G/{j:04d}.png"))[..., ::-1]
-        r = measure(np.ascontiguousarray(g), ad, ac)
+        r = measure(np.ascontiguousarray(g), ad, ac, np.load(CACHE / f"L_{j:04d}.npy").astype(np.float32))
         for nm, v in r.items():
             if v is not None and nm in tg: rows.setdefault(nm, []).append(v)
     print("[qa] region means over frames", [C.jfor(k) for k in frames], " (Lab) vs target -> dE76 (per-frame max)")
     res = {}
     for nm, vs in rows.items():
-        m = np.mean(vs, 0); res[nm] = {"mean": np.round(m, 1).tolist(), "target": np.round(tg[nm], 1).tolist(), "dE": round(dE(m, tg[nm]), 1), "dE_frames": [round(dE(v, tg[nm]), 1) for v in vs]}
-        print(f"   {nm:13s} {res[nm]['mean']} vs {res[nm]['target']}  dE={res[nm]['dE']}  per-frame {res[nm]['dE_frames']}")
+        m = np.mean(vs, 0); res[nm] = {"mean": np.round(m, 1).tolist(), "target": np.round(tg[nm], 1).tolist(), "dE": round(dE(m, tg[nm]), 1), "dE_vs_measured_ref": round(dE(m, tr[nm]), 1), "dE_frames": [round(dE(v, tg[nm]), 1) for v in vs]}
+        print(f"   {nm:13s} {res[nm]['mean']} vs art-target {res[nm]['target']}  dE={res[nm]['dE']} | vs measured REF {np.round(tr[nm],1).tolist()} dE={res[nm]['dE_vs_measured_ref']}  per-frame {res[nm]['dE_frames']}")
     return res
 def flicker():
     n = len(meta); mg = np.array([cv2.imread(str(W / f"frames_G/{j:04d}.png"), 0).mean() for j in range(0, n)]); ms = np.array([ (frame_i(j) @ np.array([.2126,.7152,.0722],np.float32)).mean() * 255 for j in range(0, n)])

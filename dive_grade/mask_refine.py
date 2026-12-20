@@ -13,6 +13,8 @@ meta_i = json.load(open(W / "interp_meta.json")); n = len(meta_i)
 fj = np.array([m[1] + m[3] for m in meta_i])                        # fractional source position per output frame
 def frame(j): return cv2.imread(str(W / f"frames_I/{j:04d}.png"), cv2.IMREAD_UNCHANGED)[..., ::-1].astype(np.float32) / 65535.
 def raw(j):
+    fw = W / f"maskW_raw/{j:04d}.png"
+    if fw.exists(): return cv2.imread(str(fw), 0) > 127                  # raw masks warped onto the re-synthesised frames (person track + fin concept union)
     f = W / f"maskC_raw/{j:04d}.png"; ff = W / f"maskF/{j:04d}.png"
     if not f.exists(): return None
     M = cv2.imread(str(f), 0) > 127
@@ -68,7 +70,7 @@ def cols(js=None):
         lam = 0 if kb == ka else (f - ka) / (kb - ka); a = ((1 - lam) * wp(ka) + lam * wp(kb)).astype(np.float32)
         if a.max() > 0.05:
             im = frame(j); gf = cv2.ximgproc.guidedFilter(np.ascontiguousarray(im), cv2.GaussianBlur(a, (0, 0), 1.5), 9, 4e-3)
-            a = np.clip((gf - 0.3) / 0.4, 0, 1); a = cv2.GaussianBlur(a, (0, 0), 3.0)
+            a = np.clip((gf - 0.3) / 0.4, 0, 1); a = cv2.GaussianBlur(a, (0, 0), 4.5)
         d = cv2.imread(str(O / f"{j:04d}_d.png"), 0).astype(np.float32) / 255 if (O / f"{j:04d}_d.png").exists() else 0
         a = a * (1 - d); tot.append(float(a.sum()))
         cv2.imwrite(str(O / f"{j:04d}_c.png"), np.clip(a * 255 + .5, 0, 255).astype(np.uint8))

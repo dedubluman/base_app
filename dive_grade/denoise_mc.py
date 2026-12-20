@@ -21,6 +21,10 @@ def get(t):
     for k in [k for k in F if k < t - 3]: del F[k]
     return F[t]
 (W / "frames_D").mkdir(exist_ok=True); stats = []; t0 = time.time()
+_meta = json.load(open(W / "interp_meta.json")); _fj = np.array([m[1] + m[3] for m in _meta]); BETA = 0.65      # fraction of the ORIGINAL kept on the diver (less plastic skin)
+def diver_prot(t):
+    j = int(np.argmin(np.abs(_fj - t))); a = cv2.imread(str(W / f"masks_final/{j:04d}_d.png"), 0).astype(np.float32) / 255
+    a = cv2.dilate(a, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))); return cv2.GaussianBlur(a, (0, 0), 6)
 # noise level from consecutive-frame differences in flat water
 d = [np.abs(load(t) - load(t + 1))[100:500, 60:460].mean() for t in range(10, 60, 10)]; sig = float(np.median(d)) * 1.25; print(f"[dn] temporal diff level {np.median(d)*255:.2f} lv -> sigma_t {sig*255:.2f} levels", flush=True)
 sig = max(sig, 1.5 / 255)
@@ -47,6 +51,7 @@ for t in range(N):
         ycc = cv2.cvtColor(np.clip(out, 0, 1), cv2.COLOR_RGB2YCrCb); y16 = np.clip(ycc[..., 0] * 65535, 0, 65535).astype(np.uint16)
         y16 = cv2.fastNlMeansDenoising(y16, [60.0], None, 5, 15, cv2.NORM_L1)
         ycc[..., 0] = y16.astype(np.float32) / 65535; out = np.clip(cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB), 0, 1); o16 = np.clip(out * 65535 + .5, 0, 65535).astype(np.uint16)
+    bp = (BETA * diver_prot(t))[..., None]; out = np.clip(out * (1 - bp) + ref * bp, 0, 1); o16 = np.clip(out * 65535 + .5, 0, 65535).astype(np.uint16)   # lighter denoise on the diver
     cv2.imwrite(str(W / f"frames_D/{t:04d}.png"), o16[..., ::-1])
     if t in (20, 60, 100): stats.append((t, noise_metric(ref), noise_metric(o16.astype(np.float32) / 65535)))
     if t % 15 == 0: print(f"[dn] {t}/{N} {time.time()-t0:.0f}s", flush=True)
