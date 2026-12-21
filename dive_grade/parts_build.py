@@ -4,17 +4,19 @@
  guided-filter refined against the frame, normalised to a partition of unity inside the diver mask.
  out: work/parts/{j:04d}.npz (uint8 alphas, order PART_ORDER, crop box), work/parts_log.json
 usage: parts_build.py build [j0 j1] | stats | fin_flags"""
-import sys, json, time; sys.path.insert(0, "/home/user/base_app/dive_grade")
+import sys, os, json, time; sys.path.insert(0, "/home/user/base_app/dive_grade")
 import numpy as np, cv2
 from pathlib import Path
 from scipy import ndimage as ndi
 cv2.setNumThreads(4)
-W = Path("/home/user/base_app/work"); RAW = W / "parts_raw"; OUT = W / "parts"; OUT.mkdir(exist_ok=True)
+W = Path("/home/user/base_app/work"); RAW = W / "parts_raw"; OUT = W / os.environ.get("PB_OUT", "parts"); OUT.mkdir(exist_ok=True)
+# pass 4: the pipeline stages can be pointed at the restored / re-interpolated frames and the refined diver alpha (defaults = pass 3)
+FR_I = os.environ.get("PB_I", "frames_I"); FR_D = os.environ.get("PB_D", "frames_D"); MASK_D = os.environ.get("PB_MASK", "masks_final2"); SOFT = float(os.environ.get("PB_SOFT", "0"))
 PART_ORDER = ["skin", "hair", "mask", "shorts", "fins", "watch"]
 RAWNAME = {"skin": "skin", "hair": "hair", "mask": "mask", "shorts": "shorts", "fins": "fin", "watch": "watch"}
 PRIOR = {"skin": 0.75, "hair": 1.0, "mask": 1.0, "shorts": 1.0, "fins": 1.0, "watch": 1.0}
 GF_R = {"skin": 5, "hair": 3, "mask": 3, "shorts": 4, "fins": 3, "watch": 2}
-meta = json.load(open(W / "interp_meta.json"))
+meta = json.load(open(W / os.environ.get("PB_META", "interp_meta.json")))
 _cache = {}
 
 def raw(name, i):
@@ -45,10 +47,10 @@ def union(name, i):
     valid = [k for k in range(115) if (RAW / f"{name}_{k:03d}.npz").exists() and union_raw(name, k)[0].sum() >= MINA[name]]
     ia = max([k for k in valid if k < i and i - k <= 14], default=None); ib = min([k for k in valid if k > i and k - i <= 14], default=None)
     if ia is None and ib is None: _fill[(name, i)] = (u, 0.0); return _fill[(name, i)]
-    gi = gray8(load_img(W / f"frames_D/{i:04d}.png")); acc = np.zeros((1920, 1080), np.float32); wsum = 0.0; pp = 0.0
+    gi = gray8(load_img(W / f"{FR_D}/{i:04d}.png")); acc = np.zeros((1920, 1080), np.float32); wsum = 0.0; pp = 0.0
     for k in (ia, ib):
         if k is None: continue
-        mk, pk = union_raw(name, k); box = bbox_of(mk, 150); gk = gray8(load_img(W / f"frames_D/{k:04d}.png"))
+        mk, pk = union_raw(name, k); box = bbox_of(mk, 150); gk = gray8(load_img(W / f"{FR_D}/{k:04d}.png"))
         wm, _ = warp_to(gi, gk, [mk.astype(np.float32)], box)
         w = 1.0 / abs(k - i); acc += w * wm[0]; wsum += w; pp += w * pk * max(1 - abs(k - i) / 16.0, 0.3)
     r = acc / max(wsum, 1e-6) > 0.5; _fill[(name, i)] = (r, pp / max(wsum, 1e-6)); return _fill[(name, i)]
@@ -78,14 +80,14 @@ def warp_to(frameI_g, frameD_g, masks_f32, box):
 
 def build_one(j):
     jj, i0, i1, fr, _ = meta[j]
-    d = cv2.imread(str(W / f"masks_final2/{j:04d}_d.png"), 0).astype(np.float32) / 255.
+    d = cv2.imread(str(W / f"{MASK_D}/{j:04d}_d.png"), 0).astype(np.float32) / 255.
     box0 = bbox_of(d > 0.05, 70)
-    imI = load_img(W / f"frames_I/{j:04d}.png"); gI = gray8(imI)
+    imI = load_img(W / f"{FR_I}/{j:04d}.png"); gI = gray8(imI)
     rgb = np.clip(imI[..., ::-1] / 65535., 0, 1).astype(np.float32); guide = np.ascontiguousarray(rgb)
     P = {k: np.zeros((1920, 1080), np.float32) for k in PART_ORDER}; conf = {k: 0.0 for k in PART_ORDER}; flowmag = []
     for i, w in ((i0, 1 - fr), (i1, fr)):
         if w < 1e-3: continue
-        gD = gray8(load_img(W / f"frames_D/{i:04d}.png"))
+        gD = gray8(load_img(W / f"{FR_D}/{i:04d}.png"))
         ms = []; pr = []
         for k in PART_ORDER:
             u, p = union(RAWNAME[k], i); ms.append(u.astype(np.float32)); pr.append(p)
@@ -104,6 +106,7 @@ def build_one(j):
     x0, y0, x1, y1 = box0; A = {}
     for ki, k in enumerate(PART_ORDER):
         h = ((lab == ki) & (d > 0.02)).astype(np.float32)
+        if SOFT > 0: h = cv2.GaussianBlur(h, (0, 0), SOFT)                # soft part seams (2-4 px transitions) before the edge-aware refinement
         if h[y0:y1, x0:x1].sum() < 3: A[k] = np.zeros_like(h); continue
         g = cv2.ximgproc.guidedFilter(guide[y0:y1, x0:x1], h[y0:y1, x0:x1], GF_R[k], 2e-3)
         a = np.zeros_like(h); a[y0:y1, x0:x1] = np.clip(g, 0, 1); A[k] = a

@@ -10,7 +10,9 @@ from pathlib import Path
 W = Path("/home/user/base_app/work"); N = 115
 net = IFNet(); sd = torch.load(W / "rife_pkg/flownet.pkl", map_location="cpu")
 sd = {k.replace("module.", ""): v for k, v in sd.items()}; print("[rife] load:", net.load_state_dict(sd, strict=False)); net.eval()
-def load(t, src="frames_D"):
+SRC = os.environ.get("RIFE_SRC", "frames_D"); DST = os.environ.get("RIFE_DST", "frames_I"); META = os.environ.get("RIFE_META", "interp_meta.json")
+def load(t, src=None):
+    src = src or SRC
     return torch.from_numpy(cv2.imread(str(W / f"{src}/{t:04d}.png"), cv2.IMREAD_UNCHANGED)[..., ::-1].astype(np.float32).copy() / 65535.).permute(2, 0, 1)[None]
 def interp(a, b, t, scale=1.0):
     h, w = a.shape[2:]; tmp = max(128, int(128 / scale)); ph, pw = ((h - 1) // tmp + 1) * tmp, ((w - 1) // tmp + 1) * tmp
@@ -43,7 +45,7 @@ TAU_PTS = [0.12, 0.13, 0.14, 0.16, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5
 P_PTS   = [0.00, 0.01, 0.05, 0.10, 0.15, 0.19, 0.25, 0.29, 0.34, 0.41, 0.50, 0.58, 0.65, 0.70, 0.76, 0.81, 0.87, 0.89, 0.92, 0.98, 0.99, 1.00]
 def tau_of(t): return float(np.interp(t, P_PTS, TAU_PTS))
 def run():
-    P = json.load(open(W / "plan.json")); fj = np.array(P["fj"]); (W / "frames_I").mkdir(exist_ok=True); meta = []
+    P = json.load(open(W / "plan.json")); fj = np.array(P["fj"]); (W / DST).mkdir(exist_ok=True); meta = []
     cache = {}; t0 = time.time()
     for j, f in enumerate(fj):
         i0 = int(np.floor(f + 1e-6)); fr = f - i0
@@ -51,7 +53,7 @@ def run():
         if i0 not in cache or (i0 + 1) not in cache: cache = {i0: cache[i0] if i0 in cache else load(i0), i0 + 1: load(i0 + 1)}
         x, _ = interp(cache[i0], cache[i0 + 1], tau_of(fr))                    # EVERY output frame (also the ones on a source frame) is synthesised the same way
         meta.append([j, i0, i0 + 1, float(fr), bool(fr < 1e-6)])
-        save(x, W / f"frames_I/{j:04d}.png")
+        save(x, W / f"{DST}/{j:04d}.png")
         if j % 20 == 0: print(f"[rife] {j}/{len(fj)} {time.time()-t0:.0f}s", flush=True)
-    json.dump(meta, open(W / "interp_meta.json", "w")); print("[rife] done", len(fj), "frames, all synthesised with the corrected timestep", flush=True)
+    json.dump(meta, open(W / META, "w")); print("[rife] done", len(fj), "frames, all synthesised with the corrected timestep", flush=True)
 if __name__ == "__main__": {"qa": qa, "run": run}[sys.argv[1]]()
