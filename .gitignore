@@ -15,3 +15,6 @@ output/
 masks/
 .cache/
 *.log
+
+# Intermediates of the turtle grade (masks, frames, scripts, logs)
+work/
