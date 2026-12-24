@@ -16,9 +16,9 @@ def match_detail(o, a, b, f, r=22., cap=1.7):
     n = np.ones((3, 3), np.uint8); z = np.minimum(np.maximum(y + d, cv2.erode(y, n) - .01), cv2.dilate(y, n) + .01); return np.clip(o + (z - y)[..., None], 0, 1).astype(np.float32), G
 
 
-def main(k, n, th):
+def main(k, n, th, rng=None):
     import torch; from .rife import RIFE
-    torch.set_num_threads(th); cv2.setNumThreads(1); torch.set_flush_denormal(True); OUT.mkdir(exist_ok=True); T = json.loads((WORK / "timemap.json").read_text())["out"]; J = [j for j in range(len(T)) if not (OUT / f"{j:04d}.png").exists()]; R = [j for j in J if T[j]["s"][0][2] > 0]; Q = [j for j in J if T[j]["s"][0][2] == 0]; net = None; t0 = time.time(); G = []
+    torch.set_num_threads(th); cv2.setNumThreads(1); torch.set_flush_denormal(True); OUT.mkdir(exist_ok=True); T = json.loads((WORK / "timemap.json").read_text())["out"]; J = [j for j in range(*(rng or (0, len(T)))) if not (OUT / f"{j:04d}.png").exists()]; R = [j for j in J if T[j]["s"][0][2] > 0]; Q = [j for j in J if T[j]["s"][0][2] == 0]; net = None; t0 = time.time(); G = []
     sh = lambda i: cv2.imread(str(CROP / f"{i:04d}_sharp.png"), 0).astype(np.float32); img = lambda i: load16(CROP / f"{i:04d}.png"); mine = np.array_split(np.array(Q, int), n)[k].tolist() + np.array_split(np.array(R, int), n)[k].tolist()
     for c, j in enumerate(mine):
         a, b, f = T[j]["s"][0]
@@ -33,4 +33,4 @@ def main(k, n, th):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--threads", type=int, default=2); a = ap.parse_args(); main(a.k, a.n, a.threads)
+    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--threads", type=int, default=2); ap.add_argument("--range", nargs=2, type=int, help="only output frames j0..j1-1"); a = ap.parse_args(); main(a.k, a.n, a.threads, a.range)

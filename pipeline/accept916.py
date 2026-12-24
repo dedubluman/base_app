@@ -1,5 +1,5 @@
 """Acceptance of the delivered mp4, measured on its decoded frames.
-   python -m pipeline.accept916 --file | --refs | --clip k n | --join n | --pics dir k n [--frames a,b]
+   python -m pipeline.accept916 --file | --refs | --clip k n | --join n | --pics dir k n [--frames a,b] | --margins
    file : stream facts;  refs : A, B, C against the photos (check916);  clip : spill, repeated frames, colour steps, crop margins on every frame"""
 import argparse, json, subprocess
 import numpy as np, cv2
@@ -40,6 +40,23 @@ def pics(d, k, n, fr=None):
     print(f"spill on {len(R)} pictures:", "PASS" if not any(R.values()) else {i: v[:4] for i, v in R.items() if v}, flush=True)
 
 
+def margins():
+    """side margins of his body (alpha without the stick below the ring) in every picture until the whip, in % of the crop width; "source" = the crop
+    already touches the border of the source on that side"""
+    R = []
+    for i in PL.used():
+        t = i / PL.FPS; p = AL.OUT / f"{i:04d}.png"
+        if t > 19.35 or not p.exists(): continue
+        a = cv2.imread(str(p), 0) > 127; M = AL.cam(i); f = WORK / "stick" / f"{i:04d}.json"
+        if f.exists(): X, Y = AL.src_xy(M); q = json.loads(f.read_text()); a &= ~((Y > q["ring"] - 10) & (X > MK.edge_x(q, "left", Y) - 45) & (X < MK.edge_x(q, "right", Y) + 45))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(a.astype(np.uint8)); a = np.isin(lab, [k for k in range(1, n) if st[k, 4] > 1500]); x = np.flatnonzero(a.sum(0) > 6)
+        if len(x): e = AL.sc(M) * OW; R.append((i, t, 100 * x[0] / OW, 100 * (OW - 1 - x[-1]) / OW, M[0, 2] < 4, M[0, 2] + e > PL.FW - 4))
+    bad = [(i, round(t, 2), round(l, 1), round(r, 1), "source" if (l < 3 and sl) or (r < 3 and sr) else "") for i, t, l, r, sl, sr in R if min(l, r) < 3]; L = np.array([(r[1], r[2], r[3]) for r in R]); print(f"margins on {len(R)} pictures: below 3 %: {len(bad)}, of them at the border of the source {sum(b[4] == 'source' for b in bad)}", bad[:: max(len(bad) // 16, 1)])
+    for a, b in ((0, .7), (.7, 2.5), (2.5, 6), (6, 13.8), (13.8, 16.3), (16.3, 17.4), (17.4, 19.35)):
+        q = L[(L[:, 0] >= a) & (L[:, 0] < b)]
+        if len(q): print(f"   t {a}-{b}: smallest margin left {q[:, 1].min():.1f} %, right {q[:, 2].min():.1f} %")
+
+
 def clip(k, n):
     """every decoded frame of a share of the clip"""
     N = len(PL.tm()["out"]); idx = np.array_split(np.arange(N), n)[k]; p = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", f"{max(idx[0] - .5, 0) / 30:.5f}", "-i", str(MP4), "-frames:v", str(len(idx)), "-vf", "scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd+full_chroma_int", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, bufsize=OW * OH * 3); R = []; T = PL.tm()["out"]; E = MK.ELL
@@ -57,8 +74,9 @@ def join(n):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--file", action="store_true"); ap.add_argument("--refs", action="store_true"); ap.add_argument("--clip", nargs=2, type=int); ap.add_argument("--join", type=int); ap.add_argument("--pics", nargs=3); ap.add_argument("--frames"); a = ap.parse_args(); cv2.setNumThreads(1)
+    ap = argparse.ArgumentParser(); ap.add_argument("--file", action="store_true"); ap.add_argument("--margins", action="store_true"); ap.add_argument("--refs", action="store_true"); ap.add_argument("--clip", nargs=2, type=int); ap.add_argument("--join", type=int); ap.add_argument("--pics", nargs=3); ap.add_argument("--frames"); a = ap.parse_args(); cv2.setNumThreads(1)
     if a.file: file_facts()
+    if a.margins: margins()
     if a.refs: refs()
     if a.clip: clip(*a.clip)
     if a.join: join(a.join)

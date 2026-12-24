@@ -1,7 +1,7 @@
 """Final matte and class maps of one picture at output size (1080x1920), only from that picture's own data: SAM answers, MatAnyone matte, stick
 lines and colours. Order: SAM consensus -> soft matte limited to it -> limbs SAM lost (body-dark or sun-lit skin that touches him) -> holes with
 water seen through him -> the stick as a straight tapered tube -> edge() -> gear / skin map.
-   python -m pipeline.alpha916 k n [--frames a,b]   -> work/oa/NNNN.png (alpha), NNNN_g.png (gear), NNNN.json (what was changed)"""
+   python -m pipeline.alpha916 k n [--frames a,b] | --decide | --second   -> work/oa/NNNN.png (alpha), _g.png (gear), _c.png (regions), .json (what was changed)"""
 import argparse, json, time
 import numpy as np, cv2
 from .common import *
@@ -42,75 +42,138 @@ def water(L, away):
     P[~done] = np.median(l[w > 0], 0) if (w > 0).any() else l.mean((0, 1)); return cv2.resize(cv2.GaussianBlur(P, (0, 0), 3), (OW, OH), interpolation=cv2.INTER_LINEAR)
 
 
-def local_max(y, k):
-    """local water brightness of the missed-limb test: maximum over ~130 photo px, blurred"""
-    s = 8; q = cv2.resize(y, (OW // s, OH // s), interpolation=cv2.INTER_AREA); r = int(round(65 * k / s)); return cv2.resize(cv2.GaussianBlur(cv2.dilate(q, np.ones((2 * r + 1,) * 2, np.uint8)), (0, 0), r / 2), (OW, OH), interpolation=cv2.INTER_LINEAR)
+def local_max(y, k, him):
+    """local water brightness of the missed-limb test: maximum over ~130 photo px, blurred; him = pixels that are not water (the shine of the stick)"""
+    s = 8; q = cv2.resize(y, (OW // s, OH // s), interpolation=cv2.INTER_AREA); w = cv2.resize((~him).astype(np.float32), (OW // s, OH // s), interpolation=cv2.INTER_AREA) > .99; r = int(round(65 * k / s)); mx = lambda v: cv2.dilate(v, np.ones((2 * r + 1,) * 2, np.uint8)); a = mx(np.where(w, q, 0)); a = np.where(a > 0, a, mx(q)); return cv2.resize(cv2.GaussianBlur(a, (0, 0), r / 2), (OW, OH), interpolation=cv2.INTER_LINEAR)
 
 
 def tube(i, z, X, Y, k):
     """(stick alpha, zone below the ring where only the tube counts as stick, ring y in the source)"""
     f = WORK / "stick" / f"{i:04d}.json"; s = json.loads(f.read_text()) if f.exists() else MK.stick_fit(i, z); m = from288(z[f"p{MK.STK}"].astype(np.float32) / 255, z["cb"], X, Y) if max(z[f"s{MK.STK}"].tolist(), default=0) >= .3 else np.zeros((OH, OW), np.float32)
     if s is None: return m, np.zeros((OH, OW), bool), None
+    up = Y < s["ring"] + 30; n, lab = cv2.connectedComponents(((m > .25) & up).astype(np.uint8)); on = np.unique(lab[(np.abs(Y - s["ring"]) < 45) & (X > MK.edge_x(s, "left", Y) - 30) & (X < MK.edge_x(s, "right", Y) + 30)]); m = np.where(up & ~np.isin(lab, on[on > 0]), 0, m)
     l, r = X - MK.edge_x(s, "left", Y), MK.edge_x(s, "right", Y) - X; a = MK.tube_alpha(s, X, Y, k); u = np.clip((Y - s["ring"]) / 14., 0, 1)
-    return (np.where(Y > s["ring"] - 30, np.maximum(m * (1 - u), a), m)).astype(np.float32), (l > -70) & (r > -70) & (Y > s["ring"] + 14), s["ring"]
+    m = TS.ss(.3, .7, m); return (np.where(Y > s["ring"] - 30, np.maximum(m * (1 - u), a), m)).astype(np.float32), (l > -70) & (r > -70) & (Y > s["ring"] + 14), s["ring"]
 
 
 def comps(b, amin):
     n, lab, st, ce = cv2.connectedComponentsWithStats(b.astype(np.uint8)); return [(lab == j, int(st[j, 4]), (int(ce[j, 0]), int(ce[j, 1]))) for j in range(1, n) if st[j, 4] >= amin]
 
 
-def compute(i, M, L, rgb):
-    """L = Lab, rgb = the picture at output size -> dict(a, gear, matte, sam, stick, info) or None without a diver"""
+def compute(i, M, L, rgb, dec=None):
+    """L = Lab, rgb = the picture at output size -> dict(a, gear, matte, sam, stick, info) or None without a diver; dec = decisions about the doubtful
+    regions from decide() (second pass)"""
     t = i / PL.FPS
     if t >= PL.GONE + .1 or not (WORK / "sam" / f"{i:04d}.npz").exists(): return None
     z = MK.load(i)
     if "det" not in z: return None
-    X, Y = src_xy(M); k = sc(M); kp = PL.FW / TS.W / k; cb = z["cb"].astype(float); P3 = [from288(z[q].astype(np.float32) / 255, cb, X, Y) for q in ("det", "ref", "un")]; lo3, hi3 = np.minimum.reduce(P3), np.maximum.reduce(P3); part = MK.parts288(z); info = {}
-    S = from288(MK.combine(z), cb, X, Y); T, zone, ring = tube(i, z, X, Y, k); body = np.median(np.stack(P3), 0); far = (body > .5) & zone & (cv2.dilate((T > .5).astype(np.uint8), ELL(12)) == 0); keep = (cv2.dilate(far.astype(np.uint8), ELL(15)) > 0) & (body > .5) if far.any() else np.zeros_like(zone); S = np.where(zone, np.where(keep, body, 0), S)
+    X, Y = src_xy(M); k = sc(M); kp = PL.FW / TS.W / k; cb = z["cb"].astype(float); P3 = [from288(z[q].astype(np.float32) / 255, cb, X, Y) for q in ("det", "ref", "un")]; lo3, hi3 = np.minimum.reduce(P3), np.maximum.reduce(P3); part = MK.parts288(z); info = dict(cand=[]); hz = head_zone(z, cb, X, Y)
+    S = from288(MK.combine(z), cb, X, Y); T, zone, ring = tube(i, z, X, Y, k); body = np.median(np.stack(P3), 0); keep = arm_in_front(body, T, zone); S = np.where(zone, np.where(keep, body, 0), S)
     # soft matte, limited to the picture's own SAM mask dilated by 6 px; solid where all SAM answers agree
-    S = MK.clean(np.maximum(S, T).astype(np.float32), .004, .0002); b = S > .5
+    S = np.maximum(MK.clean(np.maximum(S, T).astype(np.float32), .004, .0002), T); b = S > .5
     if b.sum() < 500: return None
     cap = np.clip(cv2.GaussianBlur(cv2.dilate(b.astype(np.uint8), ELL(6)).astype(np.float32), (0, 0), 1.2), 0, 1); core = cv2.erode((b & ((lo3 > .5) | (T > .9))).astype(np.uint8), ELL(7)) > 0; g0 = L[..., 0] / 100; m = np.clip(guided_filter(g0, b.astype(np.float32), 4, 3e-4), 0, 1); acc = np.zeros_like(m); wa = np.zeros_like(m)
     for w, a, c in MT.matte(i):
         u, v = ((X - c[0] + .5) / c[2] - .5).astype(np.float32), ((Y - c[1] + .5) / c[2] - .5).astype(np.float32); hh, ww = a.shape; ok = np.clip(np.minimum(np.minimum(u, ww - 1 - u) / 12, (hh - 1 - v) / 12), 0, 1); acc += w * ok * np.clip(cv2.remap(a, u, v, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE), 0, 1); wa += w * ok
-    m = acc + (1 - wa) * m; info["matte"] = round(float(wa.max()), 2); sam = b.copy(); m = np.where(core, np.maximum(m, .999), np.minimum(m, cap))
+    m = acc + (1 - wa) * m; info["matte"] = round(float(wa.max()), 2); sam = b.copy(); m = np.where(core, np.maximum(m, .999), np.minimum(m, cap)); state = (m >= .5).astype(np.uint8)[::2, ::2]
+
+    def weight(kind, q, A, p, score, force=False):
+        """0..1: how much a doubtful region is taken for him (limb) or for water (hole); own score, or the decision steadied over the neighbours"""
+        C = info["cand"]; c = float(TS.ss(-.5, .5, np.float64(score))); near = [d for d in dec or [] if d[0] == kind and np.hypot(d[1] - p[0], d[2] - p[1]) < 14]
+        if near: c = min(near, key=lambda d: np.hypot(d[1] - p[0], d[2] - p[1]) + 10 * abs(np.log(d[3] / A)))[4]
+        c = 1. if force else c; C.append((kind, *p, A, round(float(score), 2), round(c, 3)))
+        if len(C) < 250: state[q[::2, ::2]] = 1 + len(C)
+        return c
     # local colours: water around him, his own dark body
-    y = luma(rgb).astype(np.float32); Pw = water(L, cv2.dilate((b | (m > .1)).astype(np.uint8), ELL(12)) == 0); W = local_max(y, kp); dk = y < .42 * W; q = (core & dk & ~zone).astype(np.float32); n = cv2.GaussianBlur(q, (0, 0), 25); Fg = np.median(L[core & ~zone], 0) if (core & ~zone).any() else np.array([8, -6, -3.]); F = np.where(n[..., None] > .05, cv2.GaussianBlur(L * q[..., None], (0, 0), 25) / np.maximum(n, .05)[..., None], Fg).astype(np.float32)
-    d = Pw - F; mix = ((L - F) * d).sum(-1) / np.maximum((d * d).sum(-1), 60); res = np.linalg.norm(L - F - mix[..., None] * d, axis=2); sup = np.maximum.reduce([hi3, acc * (wa > .5)] + [from288(part[n][0], cb, X, Y) for n in GEAR if max(part[n][1], default=0) >= GEAR[n]] + [from288(part["skin"][0], cb, X, Y)])
-    # limbs that SAM lost: body-dark or sun-lit skin blobs that touch him and that at least one answer or part supports
-    lit = (L[..., 2] - Pw[..., 2] > 8) & (res > 7) & (L[..., 0] > 20); add = np.zeros_like(b); info["add"] = []; info["miss"] = []
-    for nm, key in (("dark", dk if t < 17.35 else np.zeros_like(dk)), ("lit", lit)):
-        c = cv2.morphologyEx((key & (m < .5) & ~zone).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); near = cv2.dilate((m > .5).astype(np.uint8), ELL(2)) > 0
-        for q, A, p in comps(c, 90):
-            if not (q & near).any(): continue
-            s = float(np.median(sup[q])); thin = nm == "lit" and cv2.distanceTransform(q.astype(np.uint8), cv2.DIST_L2, 3).max() < 6; ok = s > (.22 if nm == "dark" else .12 if thin else .35) and A < 60000; (info["add"] if ok else info["miss"]).append((nm, A, *p, round(s, 2)))
-            if ok: add |= q                                     # a thin sun-lit rim along his edge is him, too
-    if add.any(): e = cv2.morphologyEx((add | (m > .5)).astype(np.uint8), cv2.MORPH_CLOSE, ELL(2)) > 0; m = np.maximum(m, cv2.GaussianBlur((e & cv2.dilate(add.astype(np.uint8), ELL(3)).astype(bool)).astype(np.float32), (0, 0), .7)); sam |= add
+    y = luma(rgb).astype(np.float32); Pw = water(L, cv2.dilate((b | (m > .1)).astype(np.uint8), ELL(12)) == 0); W = local_max(y, kp, cv2.dilate((b | (m > .1)).astype(np.uint8), ELL(3)) > 0); r = y / np.maximum(W, 1e-3); dk = r < .42; q = (core & dk & ~zone).astype(np.float32); n = cv2.GaussianBlur(q, (0, 0), 25); Fg = np.median(L[core & ~zone], 0) if (core & ~zone).any() else np.array([8, -6, -3.]); F = np.where(n[..., None] > .05, cv2.GaussianBlur(L * q[..., None], (0, 0), 25) / np.maximum(n, .05)[..., None], Fg).astype(np.float32)
+    d = Pw - F; mix = ((L - F) * d).sum(-1) / np.maximum((d * d).sum(-1), 60); res = np.linalg.norm(L - F - mix[..., None] * d, axis=2); sk = from288(part["skin"][0], cb, X, Y); sup = np.maximum.reduce([hi3, acc * (wa > .5), sk] + [from288(part[n][0], cb, X, Y) for n in GEAR if max(part[n][1], default=0) >= GEAR[n]])
+    # limbs that SAM lost: body-dark or sun-lit skin blobs that touch him. One bright bubble nearby lifts the local maximum, so a dark limb is also clearly
+    # darker than the water right there. From t 3 to the roll-over every such dark area belongs to him, elsewhere one answer or part has to support it
+    dko = dk & (L[..., 0] < .6 * Pw[..., 0]); clear = 3. <= t < 16.3; lit = (L[..., 2] - Pw[..., 2] > 8) & (res > 7) & (L[..., 0] > 20); add = np.zeros_like(m); touch = cv2.dilate((m > .5).astype(np.uint8), ELL(2)) > 0
+    for nm, key in (("dark", (r < (.5 if clear else .42)) & (L[..., 0] < .65 * Pw[..., 0]) if t < 17.35 else np.zeros_like(dk)), ("lit", lit)):
+        for q, A, p in comps(cv2.morphologyEx((key & (m < (.9 if nm == "dark" and clear else .5)) & ~zone).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)), 90):
+            if not (q & touch).any() or A > 60000: continue
+            u = float(np.median(sup[q])); rq = float(np.median(r[q])); thin = nm == "lit" and hz[q].mean() < .3 and cv2.distanceTransform(q.astype(np.uint8), cv2.DIST_L2, 3).max() < 6
+            c = weight(nm, q, A, p, 10 * (u - (.14 if thin else .35)) if nm == "lit" else np.clip((.42 - rq) / .03 + .5, -2, 3) if clear else 10 * (u - .22), nm == "dark" and clear and int((q & dko).sum()) >= 200)
+            if c > .02: add = np.maximum(add, q * c)
+    if add.any(): q = add > 0; e = cv2.morphologyEx((q | (m > .5)).astype(np.uint8), cv2.MORPH_CLOSE, ELL(2)) > 0; m = np.maximum(m, cv2.GaussianBlur((e * cv2.dilate(add.astype(np.float32), ELL(3))).astype(np.float32), (0, 0), .7)); sam |= add > .5
     # holes: water seen through him = a mixture of body and local water colour, told from sun-lit skin by the skin colours of this very picture
-    ws = cv2.dilate((from288(part["bracelet"][0], cb, X, Y) > .4).astype(np.uint8), ELL(5)) > 0 if max(part["bracelet"][1], default=0) >= .25 else np.zeros_like(b); h = TS.ss(.22, .78, mix) * (1 - TS.ss(1.15, 1.35, mix)) * (1 - TS.ss(5., 9., res)) * (d[..., 0] > 14); solid = ~zone & ~(cv2.dilate((T > .3).astype(np.uint8), ELL(2)) > 0) & ~ws; info["holes"] = []; carve = np.zeros_like(m); cand = [(q, A, p, True) for q, A, p in comps((h > .45) & (m > .5) & solid, 40)]
-    n_, lab, st, ce = cv2.connectedComponentsWithStats((m < .5).astype(np.uint8), connectivity=4); cand += [(lab == j, int(st[j, 4]), (int(ce[j, 0]), int(ce[j, 1])), False) for j in range(1, n_) if 12 <= st[j, 4] < 12000 and st[j, 0] > 0 and st[j, 1] > 0 and st[j, 0] + st[j, 2] < OW and st[j, 1] + st[j, 3] < OH]        # and gaps the soft matte left inside him
-    sk = from288(part["skin"][0], cb, X, Y); cl = np.zeros_like(b)
-    for q, A, p, _ in cand: cl |= q
-    hue = skin_curve(L[(cv2.erode(((sk > .6) & (lo3 > .5) & (m > .95) & (T < .05)).astype(np.uint8), ELL(4)) > 0) & ~(cv2.dilate(cl.astype(np.uint8), ELL(3)) > 0)]); fill = np.zeros_like(b)
-    for q, A, p, solid_ in cand:
-        l, e = np.median(L[q], 0), np.median((F + mix[..., None] * d)[q], 0); D = float((np.hypot(*(l[1:] - hue(l[0]))) if hue else 9.) - np.hypot(*(l[1:] - e[1:]))); pure = float(np.percentile(mix[q], 85)); v = sum(float(np.median(u[q])) < .5 for u in P3); mt = float(np.median(m[q]))
-        ok = (mt < .5 and D > -4) or (D > 4 and pure > .5) or (D > 2 and (v >= 1 or pure > .95)) or (D > 0 and (v >= 2 or mt < .8)) or (v >= 2 and mt < .8); ok = ok if solid_ else (D > 0 or v >= 2) and not (v == 0 and D < 2) and pure > .3 and pure < (1.5 if t < 17.2 or D > 6 else 1.25); info["holes"].append((A, *p, round(pure, 2), round(D, 1), v, round(mt, 2), bool(ok), solid_))
-        if ok: carve = np.maximum(carve, h * (cv2.dilate(q.astype(np.uint8), ELL(3)) > 0))
-        elif not solid_: fill |= cv2.dilate(q.astype(np.uint8), ELL(3)) > 0
+    ws = watch(z, cb, X, Y); h = TS.ss(.22, .78, mix) * (1 - TS.ss(1.15, 1.35, mix)) * (1 - TS.ss(5., 9., res)) * (d[..., 0] > 14); solid = ~zone & ~(cv2.dilate((T > .3).astype(np.uint8), ELL(2)) > 0) & ~ws; cand = [("hole", *q) for q in comps((h > .45) & (m > .5) & solid, 40)]
+    n_, lab, st, ce = cv2.connectedComponentsWithStats((m < .5).astype(np.uint8), connectivity=4); cand += [("gap", lab == j, int(st[j, 4]), (int(ce[j, 0]), int(ce[j, 1]))) for j in range(1, n_) if 12 <= st[j, 4] < 12000 and st[j, 0] > 0 and st[j, 1] > 0 and st[j, 0] + st[j, 2] < OW and st[j, 1] + st[j, 3] < OH]        # and gaps the soft matte left inside him
+    cl = np.logical_or.reduce([np.zeros_like(b)] + [q[1] for q in cand]); hue = skin_curve(L[(cv2.erode(((sk > .6) & (lo3 > .5) & (m > .95) & (T < .05)).astype(np.uint8), ELL(4)) > 0) & ~(cv2.dilate(cl.astype(np.uint8), ELL(3)) > 0)]); fill = np.zeros_like(m); carve = np.zeros_like(m); yb = cv2.GaussianBlur(L[..., 0], (0, 0), 1.)
+    for nm, q, A, p in cand:
+        l, e = np.median(L[q], 0), np.median((F + mix[..., None] * d)[q], 0); D = float((np.hypot(*(l[1:] - hue(l[0]))) if hue else 9.) - np.hypot(*(l[1:] - e[1:]))); pure = float(np.percentile(mix[q], 85)); v = sum(float(np.median(u[q])) < .5 for u in P3); q8 = q.astype(np.uint8); rim = (cv2.dilate(q8, ELL(7)) > 0) & ~(cv2.dilate(q8, ELL(3)) > 0); rd = float((yb[rim] < l[0] - 15).mean())
+        s_ = hole_score(nm == "hole", D, v, pure, rd, t) + (3 if nm == "gap" else 2) * (float(np.median(hz[q])) > .5 and l[0] > .6 * float(np.median(Pw[..., 0][q]))); c = weight(nm, q, A, p, s_); big_ = cv2.dilate(q8, ELL(3)) > 0; carve = np.maximum(carve, h * big_ * c)        # hair, dive mask and snorkel are never as bright as the water
+        if nm == "gap": fill = np.maximum(fill, big_ * (1 - c))
     m = np.maximum(m, cv2.GaussianBlur(fill.astype(np.float32), (0, 0), .7)) if fill.any() else m; m = m * (1 - carve)
     # align the soft edge with the picture, then the tested edge solve; stick, watch and sun-lit rims keep their own edge
     band = cv2.dilate(((m > .02) & (m < .98)).astype(np.uint8), ELL(4)) > 0; m = np.where(band, np.clip(guided_filter(g0, m.astype(np.float32), 3, 1.5e-4), 0, 1), m); m = np.where(zone & ~keep, T, np.maximum(m, T)).astype(np.float32); a = TS.edge(L, m)[0]
-    rim = TS.ss(4.5, 8.5, res) * TS.ss(4., 9., L[..., 2] - Pw[..., 2]); a = np.maximum(a, m * np.maximum(rim, ws)); a = np.where(zone & ~keep, T, np.maximum(a, T)) * (1 - carve * (T < .3)); a = np.maximum(a, fill * 1.); big = MK.clean((a > .5).astype(np.float32), .002, 0) > .5; a = np.where(cv2.dilate(big.astype(np.uint8), ELL(4)) > 0, a, 0).astype(np.float32)
+    rim = TS.ss(4.5, 8.5, res) * TS.ss(4., 9., L[..., 2] - Pw[..., 2]); a = np.maximum(a, m * np.maximum(rim, ws)); a = np.where(zone & ~keep, T, np.maximum(a, T)) * (1 - carve * (T < .3)); a = np.maximum(a, fill); big = MK.clean((a > .5).astype(np.float32), .002, 0) > .5; a = np.where(cv2.dilate((big | (add > .5)).astype(np.uint8), ELL(4)) > 0, a, 0).astype(np.float32)
     if t > 19.3 and i in PL.means(): a = np.maximum(a, trail(a, L, F))
+    a = np.clip(1.06 * a - .02, 0, 1)                           # his interior is solid: a value of .95 there would let the grade borrow its colour from a neighbour
     # the two mask tests of the brief on this picture: agreement with SAM, body-dark areas that touch the alpha from outside
-    o = a > .5; info["iou"] = round(float((o & b).sum() / max((o | b).sum(), 1)), 3); q = cv2.morphologyEx((dk & ~o).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); near = cv2.dilate(o.astype(np.uint8), ELL(2)) > 0; info["limb"] = [(A, *c) for f, A, c in comps(q, 400) if (f & near).any()]
-    # gear / skin
-    G = np.maximum.reduce([np.zeros((288, 288), np.float32)] + [part[n][0] for n in GEAR if max(part[n][1], default=0) >= GEAR[n]]); K = part["skin"][0] * (max(part["skin"][1], default=0) > .3)
-    hd = np.maximum.reduce([np.zeros_like(G)] + [part[n][0] for n in ("snorkel mask", "snorkel", "hair") if max(part[n][1], default=0) >= GEAR[n]]); e = G - K + .35 * TS.ss(.2, .4, cv2.GaussianBlur(hd, (0, 0), 1.5)) * (1 - TS.ss(.66, .78, K))                      # the glass of the dive mask scores as both: head gear wins unless the skin is sure (the fist in front of it)
-    w = np.clip(np.abs(e) * 2 - .3, 0, 1) + 1e-4; f = e * w; cf = w.copy()
-    ge = np.clip(.5 + .5 * from_signed(f / np.maximum(cf, .3), cb, X, Y) * 1.6, 0, 1); ge = np.clip(guided_filter(g0, ge, 4, 4e-4), 0, 1); st_ = np.where(zone, T, T * TS.ss(.3, .6, T)); lit_ = TS.ss(24., 34., L[..., 0]) * (~zone) * (1 - np.clip(from288(np.maximum(G, part[MK.PARTS[MK.STK]][0]), cb, X, Y) * 2.5 - .5, 0, 1)); ge = np.maximum(TS.ss(.3, .7, ge) * (1 - cv2.GaussianBlur(lit_.astype(np.float32), (0, 0), 1.5)), st_)      # bright and no gear or stick prompt claims it: lit skin
-    ge = islands(ge, a > .5, ws); ge = inner_class(ge, a)
-    return dict(a=a, gear=cv2.GaussianBlur(ge.astype(np.float32), (0, 0), .7), matte=m, sam=sam, stick=T, zone=zone & ~keep, ring=ring, W=W, dark=dk, info=info)
+    o = a > .5; info["iou"] = round(float((o & b).sum() / max((o | b).sum(), 1)), 3); q = cv2.morphologyEx((dko & ~o).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); near = cv2.dilate(o.astype(np.uint8), ELL(2)) > 0; info["limb"] = [(A, *c) for f, A, c in comps(q, 400) if (f & near).any()]
+    ev = class_evidence(L, z, cb, X, Y, T, zone, hz); return dict(a=a, gear=classes(L, a, T, zone, ws, ev), ev=ev, matte=m, sam=sam, stick=T, zone=zone & ~keep, ring=ring, W=W, dark=dk, info=info, state=state)
+
+
+def arm_in_front(body, T, zone):
+    """parts of him beside the stick below the ring (the arm in the whip): these keep SAM's answer there"""
+    far = (body > .5) & zone & (cv2.dilate((T > .5).astype(np.uint8), ELL(12)) == 0); return (cv2.dilate(far.astype(np.uint8), ELL(15)) > 0) & (body > .5) if far.any() else np.zeros_like(zone)
+
+
+def watch(z, cb, X, Y):
+    m = MK.parts288(z)["bracelet"]; return cv2.dilate((from288(m[0], cb, X, Y) > .4).astype(np.uint8), ELL(5)) > 0 if max(m[1], default=0) >= .25 else np.zeros((OH, OW), bool)
+
+
+def head_zone(z, cb, X, Y):
+    part = MK.parts288(z); return near_hull(from288(np.maximum.reduce([part[n][0] for n in ("snorkel mask", "snorkel", "hair")]), cb, X, Y) > .5, 10, 40)
+
+
+def class_evidence(L, z, cb, X, Y, T, zone, hz):
+    """> 0 gear, < 0 skin. On both graded photos SAM's skin answer alone splits them cleanly: > .59 near the head (hair, dive mask, snorkel), > .42 elsewhere.
+    The grip in his hand is gear; bright pixels that no gear or stick prompt claims are lit skin"""
+    part = MK.parts288(z); G = np.maximum.reduce([part[n][0] for n in GEAR]); K = from288(part["skin"][0], cb, X, Y) if max(part["skin"][1], default=0) > .3 else 1 - from288(G, cb, X, Y); e = np.maximum(.42 + .17 * hz - K, 1.2 * (T * ~zone - .45))
+    lit_ = TS.ss(24., 34., cv2.GaussianBlur(L[..., 0], (0, 0), 1.5)) * (~zone) * (1 - hz) * (1 - np.clip(from288(np.maximum(G, part[MK.PARTS[MK.STK]][0]), cb, X, Y) * 2.5 - .5, 0, 1)); return (e * (1 - lit_) - .3 * lit_).astype(np.float32)
+
+
+def classes(L, a, T, zone, ws, e):
+    """gear map (0 skin .. 1 gear) from the evidence, aligned with the edges of this picture"""
+    ge = TS.ss(.3, .7, np.clip(guided_filter(L[..., 0] / 100, np.clip(.5 + 2. * e, 0, 1).astype(np.float32), 4, 4e-4), 0, 1)); ge = np.maximum(ge, T * zone); return cv2.GaussianBlur(inner_class(islands(ge, a > .5, ws), a).astype(np.float32), (0, 0), .7)
+
+
+def reclass(i, L, M, a, e):
+    """class map of a finished picture from the evidence steadied over its neighbours"""
+    z = MK.load(i); X, Y = src_xy(M); cb = z["cb"].astype(float); T, zone, _ = tube(i, z, X, Y, sc(M)); return classes(L, a, T, zone, watch(z, cb, X, Y), e)
+
+
+def hole_score(solid, D, v, pure, rd, t):
+    """> 0: water seen through him. D = how much closer its colour is to the body-water mixture than to his own skin, v = SAM answers that leave it out,
+    pure = brightness relative to the water, rd = share of its rim with a sharp step down to the dark body (a sun-lit shoulder fades out, a gap does not)"""
+    D = float(np.clip(D, -6, 12))
+    if solid: return D - 5 + 1.5 * v + (v == 3) + 3 * float(np.clip((rd - .8) / .2, -1, .5))
+    return D - 2 + 1.5 * v - 6 * (pure < .3) - ((1.5 if t < 17.2 else 6. * (D < 6)) if pure > (1.5 if t < 17.2 else 1.25) else 0)
+
+
+def near_hull(b, r0, r1, s=4):
+    """1 inside the convex hull of b, falling to 0 between r0 and r1 px outside it"""
+    q = cv2.morphologyEx(cv2.resize(b.astype(np.float32), (OW // s, OH // s), interpolation=cv2.INTER_AREA).round().astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); p = cv2.findNonZero(q)
+    if p is None or len(p) < 20: return np.zeros((OH, OW), np.float32)
+    z = np.zeros_like(q); cv2.fillConvexPoly(z, cv2.convexHull(p), 1); d = cv2.distanceTransform(1 - z, cv2.DIST_L2, 5) * s; return cv2.resize(1 - TS.ss(r0, r1, d), (OW, OH), interpolation=cv2.INTER_LINEAR)
+
+
+def decide(i, U, span=.13):
+    """(decisions about the doubtful regions, class evidence) of picture i, steadied with the evidence at the same place (optical flow) in the pictures
+    within `span` seconds. Shapes always come from the picture itself, only the yes / no is shared"""
+    him = lambda c: float(np.clip(c[4], -3, 3)) * (1 if c[0] in ("lit", "dark") else -1)                                                    # evidence that the region is he
+    rd = lambda j: (cv2.imread(str(OUT / f"{j:04d}_c.png"), 0), cv2.imread(str(OUT / f"{j:04d}_y.png"), 0), json.loads((OUT / f"{j:04d}.json").read_text()).get("cand", []), cv2.imread(str(OUT / f"{j:04d}_e.png"), 0))
+    S, y, C, E = rd(i); num = np.array([1.5 * him(c) for c in C]); den = np.full(len(C), 1.5); X, Y = np.meshgrid(np.arange(OW // 2, dtype=np.float32), np.arange(OH // 2, dtype=np.float32)); idx = [S == 2 + k for k in range(len(C))]; q4 = lambda v: v[::2, ::2]; en = E.astype(np.float32); ew = np.ones_like(en); yb = cv2.GaussianBlur(y.astype(np.float32), (0, 0), 2)
+    for j in U:
+        if j == i or abs(j - i) / PL.FPS > span or not (OUT / f"{j:04d}_c.png").exists(): continue
+        Sj, yj, Cj, Ej = rd(j); f = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(y, yj, None); mx, my = X + f[..., 0], Y + f[..., 1]; T = cv2.remap(Sj, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE); lut = np.zeros(256); lut[:2] = -2.5, 2.; lut[2:2 + len(Cj)] = [him(c) for c in Cj[:254]]; w = 1 - abs(j - i) / PL.FPS / (span + .02)
+        same = np.exp(-(cv2.remap(cv2.GaussianBlur(yj.astype(np.float32), (0, 0), 2), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) - yb) ** 2 / 2 / 9 ** 2); we = w * q4(same); en += we * cv2.remap(Ej, (q4(mx) - .5) / 2, (q4(my) - .5) / 2, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE); ew += we
+        for n, q in enumerate(idx):
+            if q.any(): num[n] += w * float(lut[T[q]].mean()); den[n] += w
+    return [(c[0], c[1], c[2], c[3], round(float(TS.ss(-.5, .5, np.float64(e if c[0] in ("lit", "dark") else -e))), 3)) for c, e in zip(C, num / den)], en / ew
 
 
 def trail(a, L, F, far=75):
@@ -154,14 +217,30 @@ def picture(i, M=None):
     M = cam(i) if M is None else M; rgb = np.clip(warp(load16(WORK / "roi" / f"{i:04d}.png"), M, PL.roi(i)), 0, 1); return M, rgb, TS.lab(rgb)
 
 
+def write(p, m): t = p.with_name(f"tmp_{p.name}"); cv2.imwrite(str(t), m); t.rename(p)
+
+
+u8 = lambda v: (np.clip(v, 0, 1) * 255 + .5).astype(np.uint8)
+
+
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--frames"); a = ap.parse_args(); cv2.setNumThreads(1); OUT.mkdir(exist_ok=True); fr = [int(v) for v in a.frames.split(",")] if a.frames else [i for i in PL.used() if i / PL.FPS < PL.GONE + .1]; t0 = time.time(); fr = fr[a.k::a.n]
+    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--frames"); ap.add_argument("--decide", action="store_true", help="after the first pass: hole weights and class evidence from the neighbourhood -> NNNN_h.json, NNNN_n.png"); ap.add_argument("--second", action="store_true", help="redo the holes that changed and all class maps"); a = ap.parse_args(); cv2.setNumThreads(1); OUT.mkdir(exist_ok=True); U = [i for i in PL.used() if i / PL.FPS < PL.GONE + .1]; fr = [int(v) for v in a.frames.split(",")] if a.frames else U; t0 = time.time(); fr = fr[a.k::a.n]; redo = 0
     for c, i in enumerate(fr):
-        p = OUT / f"{i:04d}.png"
-        if p.exists() and not a.frames: continue
-        M, rgb, L = picture(i); R = compute(i, M, L, rgb)
-        if R is None: cv2.imwrite(str(p), np.zeros((OH, OW), np.uint8)); (OUT / f"{i:04d}.json").write_text("{}"); continue
-        y = cv2.resize(luma(rgb).astype(np.float32), (OW // 2, OH // 2), interpolation=cv2.INTER_AREA); cv2.imwrite(str(OUT / f"{i:04d}_y.png"), (np.clip(y, 0, 1) ** .6 * 255 + .5).astype(np.uint8))
-        cv2.imwrite(str(OUT / f"{i:04d}_g.png"), (R["gear"] * 255 + .5).astype(np.uint8)); (OUT / f"{i:04d}.json").write_text(json.dumps(R["info"])); cv2.imwrite(str(OUT / f"tmp{a.k}.png"), (R["a"] * 255 + .5).astype(np.uint8)); (OUT / f"tmp{a.k}.png").rename(p)
-        if a.frames or c % 25 == 0: print(f"[oa{a.k}] {c + 1}/{len(fr)} f{i} {(time.time() - t0) / (c + 1):.1f}s/picture", json.dumps(R["info"]) if a.frames else "", flush=True)
-    print(f"[oa{a.k}] done {time.time() - t0:.0f}s", flush=True)
+        F = lambda x: OUT / f"{i:04d}{x}"; p = F(".png")
+        if a.decide:
+            if F("_c.png").exists(): d, e = decide(i, U); F("_h.json").write_text(json.dumps(d)); write(F("_n.png"), (e + .5).astype(np.uint8))
+            continue
+        dec = near = None
+        if a.second:
+            if not F("_n.png").exists(): continue
+            near = cv2.resize(cv2.imread(str(F("_n.png")), 0), (OW, OH), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255 * 1.6 - .8; dec = json.loads(F("_h.json").read_text()); own = json.loads(F(".json").read_text()).get("cand", [])
+            if not dec or max(abs(d[4] - c[5]) for d, c in zip(dec, own)) < .08: dec = None
+        elif p.exists() and not a.frames: continue
+        M, rgb, L = picture(i)
+        if a.second and dec is None: write(F("_g.png"), u8(reclass(i, L, M, cv2.imread(str(p), 0).astype(np.float32) / 255, near))); continue
+        R = compute(i, M, L, rgb, dec); redo += 1
+        if R is None: write(p, np.zeros((OH, OW), np.uint8)); F(".json").write_text("{}"); continue
+        write(F("_y.png"), u8(np.clip(cv2.resize(luma(rgb).astype(np.float32), (OW // 2, OH // 2), interpolation=cv2.INTER_AREA), 0, 1) ** .6)); write(F("_c.png"), R["state"]); write(F("_e.png"), u8((cv2.resize(R["ev"], (OW // 4, OH // 4), interpolation=cv2.INTER_AREA) + .8) / 1.6))
+        write(F("_g.png"), u8(R["gear"] if near is None else reclass(i, L, M, R["a"], near))); F(".json").write_text(json.dumps(R["info"])); write(p, u8(R["a"]))
+        if c % 25 == 0: print(f"[oa{a.k}] {c + 1}/{len(fr)} f{i} {(time.time() - t0) / (c + 1):.1f}s/picture", flush=True)
+    print(f"[oa{a.k}] {'decided' if a.decide else 'done'} {redo} of {len(fr)} pictures {time.time() - t0:.0f}s", flush=True)

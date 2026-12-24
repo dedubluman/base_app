@@ -1,7 +1,7 @@
 """Per-picture SAM masks in ROI coordinates (soft, bicubic from the 288x288 outputs): the three SAM answers of the SAME picture (detector, interactive
 with negative points, interactive seeded with the parts) vote, the confident parts that touch him are joined, loose islands are removed.
 The selfie stick is a straight tapered tube: its two edges are fitted from the grip ring to the bottom edge and the area between them is filled.
-Diver and stick are one mask.     python -m pipeline.masks --stick k n   (edge fits -> work/stick/NNNN.json)"""
+Diver and stick are one mask.     python -m pipeline.masks --stick k n | --stick-join   (edge fits -> work/stick/NNNN.json)"""
 import json, sys
 import numpy as np, cv2
 from .common import *
@@ -11,9 +11,25 @@ ELL = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r +
 FIX = WORK / "sam_fix"; STK = PARTS.index("selfie stick")
 
 
-def load(i):
+_SC = {}
+
+
+def scores():
+    """best score of every part in every finished picture (cached in work/scores.json)"""
+    f = WORK / "scores.json"; F = sorted((WORK / "sam").glob("[0-9]*.npz")); o = json.loads(f.read_text()) if f.exists() else {}
+    if len(o) != len(F): o = {p.stem: [float(max(z[f"s{k}"].tolist(), default=0)) if f"s{k}" in z.files else 0. for k in range(len(PARTS))] for p in F for z in [np.load(p)]}; t = f.with_name(f"scores{__import__('os').getpid()}.tmp"); t.write_text(json.dumps(o)); t.rename(f)
+    return {int(k): v for k, v in o.items()}
+
+
+def load(i, span=.14):
+    """the answers for picture i. A part whose own score hovers around its threshold keeps the median score of the pictures within `span` seconds, so that
+    it does not come and go; the mask stays the picture's own"""
     z = np.load(WORK / "sam" / f"{i:04d}.npz"); o = {k: z[k] for k in z.files}; f = FIX / f"{i:04d}_parts.npz"
     if f.exists(): q = np.load(f); o.update({k: q[k] for k in q.files})                      # re-prompted parts of this very picture
+    if not _SC: _SC.update(scores())
+    nb = np.array([_SC[j] for j in range(i - int(span * PL.FPS), i + int(span * PL.FPS) + 1) if j in _SC])
+    for k in range(len(PARTS)):
+        if f"s{k}" in o and len(o[f"s{k}"]) and len(nb): o[f"s{k}"] = np.array([max(float(o[f"s{k}"].max()), float(np.median(nb[:, k])))], np.float32)
     return o
 
 
@@ -80,7 +96,7 @@ def stick_fit(i, z=None):
     kb = np.flatnonzero(z1)[int(ws[z1].argmax())] if ws[z1].argmax() < z1.sum() - 2 else np.flatnonzero(z1)[int(np.argmax(ws[z1] - np.linspace(ws[z1][0], ws[z1][-1], z1.sum())))]; z2 = (h > h[kb]) & (h < h[kb] + 420); ring = float(YY[np.flatnonzero(z2)[int(ws[z2].argmin())]]) if z2.any() else float(YY[kb])
     tl, tr = (YY > ring + 40) & okL, (YY > ring + 40) & okR
     if tl.sum() < 12 or tr.sum() < 12: return None
-    pl, el, _ = _line(YY[tl], X0[tl]); pr, er, _ = _line(YY[tr], X1[tr]); lum = TS.lab(load16(WORK / "roi" / f"{i:04d}.png"))[..., 0]; g = cv2.GaussianBlur(lum, (0, 0), 1.2); out = dict(ring=float(ring), top=float(YY.min()), score=float(sc), mask=[float(el), float(er)]); bins = np.arange(ring + 60, PL.FH - 20, 90.)
+    pl, el, _ = _line(YY[tl], X0[tl]); pr, er, _ = _line(YY[tr], X1[tr]); lum = TS.lab(load16(WORK / "roi" / f"{i:04d}.png"))[..., 0]; g = cv2.GaussianBlur(lum, (0, 0), 1.2); out = dict(ring=float(ring), top=float(YY.min()), score=float(sc), mask=[float(el), float(er)]); bins = np.arange(ring + 60, PL.FH - 20, 45.)
     for nm, p, s in (("left", pl, -1), ("right", pr, 1)):
         C = []
         for y0 in bins:                                        # one averaged profile across the edge per ~90 rows
@@ -90,12 +106,42 @@ def stick_fit(i, z=None):
             if k > 4 and e < .16 * k + .8 and abs(c) < 24: C.append((float(yy.mean()), p[0] + p[1] * yy.mean() + s * c, w, k))
         C = np.array(C); q = [float(p[0]), float(p[1]), 0.]; wl = [6., 0.]
         if len(C) >= 4:
-            yn = (C[:, 0] - ring) / 1000.; dg = 2 if np.ptp(C[:, 0]) > 800 and len(C) > 7 else 1; X = np.vander(yn, dg + 1, increasing=True); w = np.ones(len(C))
+            out["y_" + nm] = [float(C[:, 0].min()), float(C[:, 0].max())]
+            yn = (C[:, 0] - ring) / 1000.; dg = 2 if np.ptp(C[:, 0]) > 800 and len(C) > 12 else 1; X = np.vander(yn, dg + 1, increasing=True); w = np.ones(len(C))
             for _ in range(8): sw = np.sqrt(w); f = np.linalg.lstsq(X * sw[:, None], C[:, 1] * sw, rcond=None)[0]; e = np.abs(X @ f - C[:, 1]); w = np.clip(1 - (e / (4.7 * max(1.2, 1.48 * np.median(e)))) ** 2, 0, 1) ** 2
             f = np.pad(f, (0, 3 - len(f))); a2 = f[2] / 1e6
             if np.median(e) < 4 and (w > .3).mean() > .5 and abs(f[2]) < 45: q = [float(f[0] - f[1] * ring / 1000 + a2 * ring ** 2), float(f[1] / 1000 - 2 * a2 * ring), float(a2)]; k = w > .3; u = np.polyfit(yn[k], C[k, 2], 1) if k.sum() > 4 else [0, np.median(C[:, 2])]; wl = [float(u[1]), float(u[0] / 1000)]; out["res_" + nm] = float(np.median(e))
         out[nm] = q; out["w_" + nm] = wl
     return out
+
+
+def stick_join(span=.16):
+    """the stick is rigid: its width (and the blur of its edges, and the ring) changes slowly. Where the profile fit of one edge failed or jumps, that edge is
+    rebuilt from the other one and the width measured in the pictures around; edges that were measured stay as they are"""
+    S = {int(p.stem): json.loads(p.read_text()) for p in sorted((WORK / "stick").glob("[0-9]*.json"))}; S = {i: s.get("raw", s) for i, s in S.items()}; I = np.array(sorted(S)); t = I / PL.FPS; G = np.array([60, 200, 400, 700, 1000, 1400.]); n = len(I); fix = 0
+    ring = np.array([S[i]["ring"] for i in I]); med = lambda v, w, k: (lambda o: v[o][np.searchsorted(np.cumsum(w[o]), .5 * w.sum())])(np.argsort(v)); rs = np.array([np.average(ring, weights=np.exp(-.5 * ((t - t[k]) / .035) ** 2) * (np.abs(ring - np.median(ring[np.abs(t - t[k]) < .1])) < 30)) for k in range(n)])
+    Y = np.minimum(rs[:, None] + G, PL.FH - 1); xl = np.array([edge_x(S[i], "left", y) for i, y in zip(I, Y)]); xr = np.array([edge_x(S[i], "right", y) for i, y in zip(I, Y)]); wd = xr - xl
+    ok = {e: np.array([[("res_" + e) in S[i] and S[i]["y_" + e][0] - 150 < v < S[i]["y_" + e][1] + 150 for v in y] for i, y in zip(I, Y)]) for e in ("left", "right")}; both = ok["left"] & ok["right"]; bw = {e: np.array([[blur_w(S[i], e, v) if o else np.nan for v, o in zip(y, q)] for i, y, q in zip(I, Y, ok[e])]) for e in ok}
+    for k, i in enumerate(I):
+        s = dict(S[i]); xs = {"left": xl[k].copy(), "right": xr[k].copy()}; ch = 0; ws = {}
+        for c in range(len(G)):
+            for sp in (span, .5, 2.):
+                q = both[:, c] & (np.abs(t - t[k]) < sp)
+                if q.sum() >= 5: break
+            if not q.any(): continue
+            w = np.exp(-.5 * ((t[q] - t[k]) / (.4 * sp)) ** 2) + 1e-6; W = float(med(wd[q, c], w, k)); bad = {e: not ok[e][k, c] for e in ok}
+            if not any(bad.values()) and abs(wd[k, c] - W) > 14: bad["right" if S[i].get("res_right", 9) > S[i].get("res_left", 9) else "left"] = True
+            if bad["right"] and not bad["left"]: xs["right"][c] = xl[k, c] + W; ch = 1
+            elif bad["left"] and not bad["right"]: xs["left"][c] = xr[k, c] - W; ch = 1
+            elif bad["left"] and bad["right"]: m = (xl[k, c] + xr[k, c]) / 2; xs["left"][c], xs["right"][c] = m - W / 2, m + W / 2; ch = 1
+        for e in ok:
+            z = (Y[k] - rs[k]) / 1000.; p = np.polyfit(z, xs[e], 2); a2 = p[0] / 1e6; s[e] = [float(p[2] - p[1] * rs[k] / 1000 + a2 * rs[k] ** 2), float(p[1] / 1000 - 2 * a2 * rs[k]), float(a2)]; B = []
+            for c in range(len(G)): q = ~np.isnan(bw[e][:, c]) & (np.abs(t - t[k]) < .5); B.append(np.nan if q.sum() < 3 else float(med(bw[e][q, c], np.exp(-.5 * ((t[q] - t[k]) / .1) ** 2) + 1e-6, k)))
+            B = np.array(B); q = ~np.isnan(B); o = "right" if e == "left" else "left"
+            if q.sum() >= 2: u = np.polyfit(z[q] * 1000, B[q], 1); ws[e] = [float(u[1]), float(max(u[0], 0))]
+        for e in ok: s["w_" + e] = ws.get(e) or ws.get("right" if e == "left" else "left") or S[i].get("w_" + e, [6., 0.])
+        s["ring"] = float(rs[k]); s["raw"] = S[i]; fix += ch; (WORK / "stick" / f"{i:04d}.json").write_text(json.dumps(s))
+    print(f"stick: {n} pictures, one edge rebuilt from the width in {fix}")
 
 
 def blur_w(s, e, y):
@@ -152,6 +198,7 @@ def bed288(i):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--stick-join": stick_join(); sys.exit()
     k, n = int(sys.argv[2]), int(sys.argv[3]); cv2.setNumThreads(1); (WORK / "stick").mkdir(exist_ok=True); c = 0
     fr = [int(v) for v in sys.argv[4].split(",")] if len(sys.argv) > 4 else [i for i in PL.used() if i / PL.FPS < PL.GONE + .1][k::n]
     for i in fr:

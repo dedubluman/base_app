@@ -43,16 +43,17 @@ def fit_crop(r, hw):
     s = max((r[3] - r[1]) / hw[0], (r[2] - r[0]) / hw[1]); return [(r[0] + r[2]) / 2 - s * hw[1] / 2, r[1], s]
 
 
-def plan():
-    U = [i for i in PL.used() if SEG[0] * F <= i <= SEG[1] * F]; B = {}; ring = {}
+def plan(seg=None):
+    """seg = (a, b): only a stretch of the clip (early test); the boxes for the camera are written for the full segment only"""
+    lo_, hi_ = seg or SEG[:2]; U = [i for i in PL.used() if lo_ * F <= i <= hi_ * F]; B = {}; ring = {}
     for i in U:
         b, g = body_box(i)
         if b is not None: B[i], ring[i] = b, g
-    fr = sorted(B); Q = {i: quality(i) for i in fr}; json.dump({str(i): B[i] for i in fr}, open(WORK / "boxes.json", "w")); R = np.array([region(B[i], ring[i]) for i in fr]); sm = R.copy()
+    fr = sorted(B); Q = {i: quality(i) for i in fr}; seg or json.dump({str(i): B[i] for i in fr}, open(WORK / "boxes.json", "w")); R = np.array([region(B[i], ring[i]) for i in fr]); sm = R.copy()
     for a, b in ((0, .7), (.7, 16.3), (16.3, 17.45), (17.45, 19.4), (19.4, 20.4)):                           # smooth inside a stretch, never cutting him
         j = np.flatnonzero((np.array(fr) / F >= a) & (np.array(fr) / F < b))
         if len(j) > 3: sm[j, 0] = np.minimum(gaussian_filter1d(-maximum_filter1d(-R[j, 0], 5), 2, mode="nearest"), R[j, 0]); sm[j, 2] = np.maximum(gaussian_filter1d(maximum_filter1d(R[j, 2], 5), 2, mode="nearest"), R[j, 2]); sm[j, 3] = np.maximum(gaussian_filter1d(maximum_filter1d(R[j, 3], 5), 2, mode="nearest"), R[j, 3])
-    want = sorted([k * SEG[2] for k in range(int(SEG[1] / SEG[2]) + 1)] + EXTRA + [SEG[1]]); want = [w for w in want if w in EXTRA or min(abs(w - e) for e in EXTRA) > .35]; keys = []
+    want = sorted([k * SEG[2] for k in range(int(SEG[1] / SEG[2]) + 1)] + EXTRA + [SEG[1]] + list(seg or [])); want = [w for w in want if lo_ <= w <= hi_]; want = [w for w in want if w in EXTRA or min(abs(w - e) for e in EXTRA) > .35]; keys = []
     for w in want:
         lim = .12 if w in EXTRA else .3; c = [i for i in fr if abs(i / F - w) <= lim] or [min(fr, key=lambda i: abs(i / F - w))]; keys.append(max(c, key=lambda i: Q[i] - .15 * abs(i / F - w) / lim))
     keys = sorted(set(keys)); jobs = []
@@ -113,7 +114,7 @@ def matte(i):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--plan", action="store_true"); ap.add_argument("--run", nargs=2, type=int); ap.add_argument("--threads", type=int, default=4); ap.add_argument("--self"); a = ap.parse_args()
-    if a.plan: plan()
+    ap = argparse.ArgumentParser(); ap.add_argument("--plan", action="store_true"); ap.add_argument("--seg", nargs=2, type=float); ap.add_argument("--run", nargs=2, type=int); ap.add_argument("--threads", type=int, default=4); ap.add_argument("--self"); a = ap.parse_args()
+    if a.plan: plan(a.seg)
     if a.run: run(*a.run, a.threads)
     if a.self: run(0, 1, a.threads, [int(v) for v in a.self.split(",")])
