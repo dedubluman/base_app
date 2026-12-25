@@ -15,7 +15,7 @@ def plate_rgb(i):
     r, (Y, U, V), n = PT.load("plate", i); assert r == PL.roi(i); return EX.up_rgb(Y, U, V), cv2.resize((n >= KMIN).astype(np.uint8), (Y.shape[1], Y.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
 
 
-HAZE, HZ0, NB, SG_, SOFT, BANDZ, TH = True, 364, 2, 5, .4, 14, 1.9
+HAZE, HZ0, NB, SG_, SOFT, BANDZ, HALF = True, 364, 2, 5, .4, 14, .42
 
 
 def inner(I, m):
@@ -38,8 +38,8 @@ def drift(i, j, core, q):
 def haze(i, D, ok, v, di, q):
     """sunlit skin as bright as the sand behind it (his back, t > 12.1): the colour 6-10 px inside (v = its difference to the plate) says nothing there and SAM's edge jumps by +-8 px although the pixels do
     not change.  Only a* b* tell him from the sand: they rise over ~25 px to a plateau.  Signal = a* b* difference to the plate along the plateau's colour, denoised over +-NB frames that follow his body
-    (pixels only, never a neighbour's mask) -> alpha with its edge where the difference is TH units
-    (half of the plateau of 3-4.2; below that a pixel cannot be told from sand; inside the mask a difference of 2.6 L* also counts as him), and where this applies.
+    (pixels only, never a neighbour's mask) -> alpha with its edge halfway up to the local plateau
+    (it grows from 2.6 to 4.7 as he comes closer: a fixed level made the edge drift outwards by 10 px; inside the mask a difference of 2.6 L* also counts as him), and where this applies.
     q = window of these arrays on the ROI grid"""
     k = ok.astype(np.float32); kg = np.maximum(g(k, 4), .05); w = (ok & (di >= 14) & (di <= 45) & (np.abs(D[..., 0]) < 5) & (D[..., 2] > 1.5)).astype(np.float32)
     if w.sum() < 3000: return None
@@ -48,7 +48,7 @@ def haze(i, D, ok, v, di, q):
         if j == i or abs(j - i) > 2 * NB: continue
         X, Y, t = drift(i, j, core, q); Dj, kj = gap(j); wj = t / (1 + .35 * abs(j - i)); num += wj[..., None] * cv2.remap(two(Dj) * kj[..., None], X, Y, cv2.INTER_LINEAR); den += wj * cv2.remap(kj.astype(np.float32), X, Y, cv2.INTER_LINEAR)
     S, SL = [g(num[..., n], SG_) / np.maximum(g(den, SG_), .05) for n in (0, 1)]; top = g(cv2.dilate(np.where(ok & (di > 6) & (np.abs(D[..., 0]) < 6), S, 0).astype(np.float32), MK.ELL(40)), 10); vs = [g(v[..., n] * k, 4) / kg for n in range(3)]
-    z = ss(2.6, 3.2, top) * (1 - ss(2.5, 4.5, np.abs(vs[0]))) * ss(-.5, .3, vs[1] * u[0] + vs[2] * u[1]) * (kg > .6) * k; h = np.maximum(ss(-SOFT, SOFT, S - TH), ss(2.2, 3.0, np.abs(SL)) * ss(0, 3, di)); return (h, z) if ((z > .5) & (np.abs(di - 1) < .6)).sum() >= 60 else None
+    z = ss(2.6, 3.2, top) * (1 - ss(2.5, 4.5, np.abs(vs[0]))) * ss(-.5, .3, vs[1] * u[0] + vs[2] * u[1]) * (kg > .6) * k; th = np.clip(HALF * top, 1.0, 2.8); h = np.maximum(ss(-SOFT, SOFT, S - th), ss(2.2, 3.0, np.abs(SL)) * ss(0, 3, di)); return (h, z) if ((z > .5) & (np.abs(di - 1) < .6)).sum() >= 60 else None
 
 
 def solve(i, al, roi=None, P=None, known=None):
@@ -65,7 +65,7 @@ def solve(i, al, roi=None, P=None, known=None):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--frames"); ap.add_argument("--tag", default=""); a = ap.parse_args(); cv2.setNumThreads(1); [(WORK / (d + a.tag)).mkdir(exist_ok=True) for d in ("alpha", "fg")]; fr = [int(v) for v in a.frames.split(",")] if a.frames else PL.used(); t0 = time.time()
+    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--frames"); ap.add_argument("--tag", default=""); ap.add_argument("--bandz", type=int, default=BANDZ); ap.add_argument("--half", type=float, default=HALF); ap.add_argument("--nohaze", action="store_true"); a = ap.parse_args(); BANDZ, HALF, HAZE = a.bandz, a.half, HAZE and not a.nohaze; cv2.setNumThreads(1); [(WORK / (d + a.tag)).mkdir(exist_ok=True) for d in ("alpha", "fg")]; fr = [int(v) for v in a.frames.split(",")] if a.frames else PL.used(); t0 = time.time()
     for c, i in enumerate(fr[a.k::a.n]):
         f = WORK / "matte_al" / f"{i:04d}.png"
         if not f.exists(): continue

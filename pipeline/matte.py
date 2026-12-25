@@ -7,8 +7,8 @@ import numpy as np, cv2
 from scipy.ndimage import gaussian_filter1d, median_filter
 from .common import *
 from . import plan as PL, masks as MK
-from .sam_frames import stretch
-SEG = [(0, 14.2, 1.5)]; SIZE = 768; WARM = 6; OUT = WORK / "matte"; F = PL.FPS; FR = None
+from . import sam_flat as FL
+SEG = [(0, 14.2, 1.5)]; SIZE = 768; WARM = 6; HOLD = 3.0; OUT = WORK / "matte"; F = PL.FPS; FR = None
 
 
 def quality(i):
@@ -57,7 +57,7 @@ def run(k, n):
         if all(tag(i).exists() for i in fr): done += len(fr) + WARM; continue
         C = segs[g]["crops"]; ims = {}
         def frames():
-            for i in fr: yield stretch(cut(load16(WORK / "roi" / f"{i:04d}.png"), PL.roi(i), C[str(i)]))
+            for i in fr: v = cut(FL.view(i).astype(np.float32), PL.roi(i), C[str(i)]); yield np.clip(v + .5, 0, 255).astype(np.uint8)      # seabed flattened, as SAM saw it
         seed = (cut(MK.sam_mask(fr[0]), PL.roi(fr[0]), C[str(fr[0])], 0) > .5).astype(np.uint8) * 255
         matany.run(core, frames(), seed, n_warmup=WARM, on_frame=lambda j, al: cv2.imwrite(str(tag(fr[j])), al)); done += len(fr) + WARM
         print(f"[mat{k}] {d} {fr[0]}->{fr[-1]} ({len(fr)}) {(time.time() - t0) / done:.1f}s/step ETA {(time.time() - t0) / done * (tot - done) / 60:.0f} min", flush=True)
@@ -80,7 +80,9 @@ def finalize(i, S=None):
     if al is None: al = np.clip(guided_filter(g, cv2.GaussianBlur((sam > .5).astype(np.float32), (0, 0), .6 * cell + .5), 4, 2e-4), 0, 1); al = np.clip((al - .5) * 1.25 + .5, 0, 1)
     b = sam > .5; lost = cv2.morphologyEx((b & (al < .5)).astype(np.uint8), cv2.MORPH_OPEN, MK.ELL(2))                       # solid SAM pieces the matte lost: SAM shape with a guided edge
     if lost.any(): sg = np.clip((np.clip(guided_filter(g, cv2.GaussianBlur(b.astype(np.float32), (0, 0), .6 * cell + .5), 4, 2e-4), 0, 1) - .5) * 1.25 + .5, 0, 1); zn = cv2.GaussianBlur(cv2.dilate(lost, MK.ELL(5)).astype(np.float32), (0, 0), 1.5); al = al * (1 - zn) + np.maximum(al, sg) * zn
-    rr = 3; band = cv2.dilate(((al > .02) & (al < .98)).astype(np.uint8), MK.ELL(5)) > 0; al = np.where(band, np.clip(guided_filter(g, al, rr, 1e-4), 0, 1), al); return np.minimum(al, cap).astype(np.float32), sam
+    rr = 3; band = cv2.dilate(((al > .02) & (al < .98)).astype(np.uint8), MK.ELL(5)) > 0; al = np.where(band, np.clip(guided_filter(g, al, rr, 1e-4), 0, 1), al); al = np.minimum(al, cap)
+    d = cv2.distanceTransform(b.astype(np.uint8), cv2.DIST_L2, 5) - cv2.distanceTransform((~b).astype(np.uint8), cv2.DIST_L2, 5)      # the matte only shapes the edge: +-HOLD px around this frame's own SAM contour, never more
+    return np.clip(np.minimum(np.maximum(al, np.clip((d - HOLD) / 1.5 + .5, 0, 1)), np.clip((d + HOLD) / 1.5 + .5, 0, 1)), 0, 1).astype(np.float32), sam
 
 
 def final(k, n):
