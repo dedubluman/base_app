@@ -72,8 +72,8 @@ def find(det, rgb, want, around, scale=1., bed=None, margins=(.3, .5, .9)):
     for margin in margins:
         cb = crop_box(B, w, h, margin); z = np.array([cb[2]-cb[0], cb[3]-cb[1]]*2); ans = det.ask(rgb[cb[1]:cb[3], cb[0]:cb[2]], PARTS); m, info = diver(ans, (me-np.array(cb[:2]*2))/z); b = m > .5; sh = np.zeros((288, 288), np.float32)
         cut = [n for n, side, out in (("left", b[:, :2], cb[0] > 0), ("top", b[:2], cb[1] > 0), ("right", b[:, -2:], cb[2] < w), ("bottom", b[-2:], cb[3] < h)) if out and side.sum() > 3]
-        for p, q in zip(*ans["shorts"]):
-            if p > .4 and ((q > .5) & b).sum() > .6*(q > .5).sum(): sh = np.maximum(sh, q)
+        add = lambda a: [np.maximum(sh, q, out=sh) for p, q in zip(*a) if p > .4 and ((q > .5) & b).sum() > .6*(q > .5).sum()]
+        if not add(ans["shorts"]) and b.any(): p, q = det.ask(rgb[cb[1]:cb[3], cb[0]:cb[2]], ["clothing"])["clothing"]; add((p[:1], q[:1]))      # wet, folded shorts: the plain word finds them, only its best answer counts (the rest is hair and mask). Without it they get the colour of skin for some pictures
         c = np.array(cb)/scale; r = ragged(m); tries.append(dict(cb=c, diver=m, shorts=sh, info=dict(info, cut=cut, margin=margin, spill=round(spill(m, c, bed), 3) if bed is not None else 0., ragged=(r[0], round(r[1], 3)))))
         if info["ok"] and not cut and tries[-1]["info"]["spill"] < .01 and not rough(r): return tries[-1]
     M = [on_grid(t["diver"], t["cb"]) > .5 for t in tries]; most = np.sum(M, 0) > len(M)/2; fit = max(t["info"].get("fit", 0) for t in tries)

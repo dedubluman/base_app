@@ -115,17 +115,19 @@ def solid(bed, diver, feather, close=.02, hole=.03):
         if A < hole*h*w and (x > 0) + (y > 0) + (x+ww < w) + (y+hh < h) >= 3: m[c == i] = 1
     keep = cv2.dilate(diver.astype(np.uint8), E(max(2, int(.006*w)))) == 0; return np.clip(blur(fill(m.astype(np.float32)[..., None], keep, w/1060.)[..., 0], feather), 0, 1)
 
-def grade(x, looks, W, a, bed, shorts, k=1., Wb=None):
-    """x: denoised picture; W, Wb: {photo: weight} for water + diver and for the seabed, each sums to 1; a, bed, shorts: soft masks 0..1 of this very picture
+def grade(x, looks, W, a, bed, shorts, k=1., Wb=None, Wd=None):
+    """x: denoised picture; W, Wb, Wd: {photo: weight} for the water, the seabed and the diver, each sums to 1; a, bed, shorts: soft masks 0..1 of this very picture
     -> graded RGB, float"""
-    mix = lambda n, V: sum(v*looks[p][n] for p, v in V.items()); Wb = Wb or W; X = lab(x); g, gb, w = mix('g', W), mix('g', Wb), bed[..., None]
+    mix = lambda n, V: sum(v*looks[p][n] for p, v in V.items()); Wb = Wb or W; Wd = Wd or W; X = lab(x); g, gb, gd, w = mix('g', W), mix('g', Wb), mix('g', Wd), bed[..., None]
     E, H = fill(X, erode(a < .03, max(2, round(1.7*k))), k), fill(X, erode(a > .97, max(1, round(1.3*k))), k); B, D = base(E, *ENV, k), base(H, *DIV, k); rb = rgb(B)      # the blurred rim belongs to nobody: kept, it draws a bright line around the diver
     o = (1-w)*hold(lab(apply(mix('water', W), rb)), mix('gamut', W)) + w*hold(lab(apply(mix('bed', Wb), rb)), mix('gamut', Wb)); o[..., 0] += ((1-bed)*g[0]+bed*gb[1])*core(E[..., 0]-B[..., 0])
-    d = lab(apply(mix('diver', W), rgb(D))); d[..., 0] += g[2]*core(H[..., 0]-D[..., 0])
+    d = lab(apply(mix('diver', Wd), rgb(D))); d[..., 0] += gd[2]*core(H[..., 0]-D[..., 0])
     for name, s, keep in (('skin', skin(d, a, shorts), .85), ('shorts', shorts, .7)):                  # both land on the photo: median chroma fixed, a share of the local variation stays
         m = (s > .6) & (a > .9)
         if m.sum() > 300:
-            c = np.median(d[m], 0); top = max(q[name][0] for q in looks.values())+1.5; d[..., 1:] += s[..., None]*(mix(name, W)[1:] + keep*(d[..., 1:] - c[1:]) - d[..., 1:])
+            c = np.median(d[m], 0); top = max(q[name][0] for q in looks.values())+1.5; v = keep*(d[..., 1:] - c[1:])
+            if name == 'shorts': v[..., 0] = np.where(v[..., 0] > 0, 2.5*np.tanh(v[..., 0]/2.5), v[..., 0])       # skin shining through the wet cloth would make the hems lilac
+            d[..., 1:] += s[..., None]*(mix(name, Wd)[1:] + v - d[..., 1:])
             d[..., 0] *= 1 - s*max(0., c[0]-top)/c[0]                                                 # no brighter than the brightest photo: near the surface skin and shorts would burn out
     a = a[..., None]; return rgb((1-a)*o + a*d)
 
@@ -133,9 +135,9 @@ lin = lambda v: np.where(v <= .04045, v/12.92, ((v+.055)/1.055)**2.4)
 enc = lambda v: np.where(v <= .0031308, v*12.92, 1.055*np.maximum(v, 1e-9)**(1/2.4)-.055).astype(np.float32)
 level = lambda x: float(np.median(lin(x[::4, ::4]) @ np.array([.2126, .7152, .0722])))                 # linear exposure level of a full raw frame
 
-def develop(x, looks, W, Wb, a, bed, shorts, k=1., now=1., dark=1., open_=1.):
+def develop(x, looks, W, Wb, a, bed, shorts, k=1., now=1., dark=1., open_=1., Wd=None):
     """grade(), with the first 1.3 s handled: the camera is still opening its exposure there, so every look gets the picture at the exposure it was fitted at.
     now, dark, open_ = level() of this full raw frame, of frame 0 and of frame 60"""
-    if 5 not in W and 5 not in Wb: return grade(x, looks, W, a, bed, shorts, k, Wb)
+    if 5 not in W and 5 not in Wb: return grade(x, looks, W, a, bed, shorts, k, Wb, Wd)
     f = lambda g, V, Vb: lab(grade(enc(np.clip(lin(x)*g, 0, 1)), looks, V, a, bed, shorts, k, Vb)); rest = lambda V: {p: v/(1-V.get(5, 0)) for p, v in V.items() if p != 5} or {4: 1.}
     m = (W.get(5, 0)*(1-bed) + Wb.get(5, 0)*bed)[..., None]; return rgb(m*f(dark/now, {5: 1.}, None) + (1-m)*f(open_/now, rest(W), rest(Wb)))

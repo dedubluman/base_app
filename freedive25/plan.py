@@ -30,9 +30,10 @@ def pictures():
 
 # ---- look: which photo rules when --------------------------------------------------------------------------------------------------------
 def weights(t, part='water'):
-    """t = source seconds -> {photo: weight}; part 'bed' for the seabed, anything else for water and diver. The seabed goes from photo 3 to photo 2 earlier, inside
-    the 4x stretch: from 20 s on its raw colour is that of photo 2. Photo 5 rules only while the camera opens its exposure"""
-    bed = part == 'bed'; a, b, c = ss(13., 16.5, t), ss(19., 22.7, t) if bed else ss(23.6, 26.4, t), ss(30., 33.5, t); d = 1-(ss(0., .35, t) if bed else ss(.15, 1.3, t))
+    """t = source seconds -> {photo: weight}; part 'bed' for the seabed, 'diver' for the diver, 'water' for the open water. The seabed goes from photo 3 to photo 2 earlier, inside
+    the 4x stretch: from 20 s on its raw colour is that of photo 2. Photo 2 shows next to no open water, so its look turns deep water violet and bright haze grey: the water keeps photo 3
+    until photo 2 is near and goes on to photo 1 while the seabed fills the picture (28.3-29.3 s). Photo 5 rules only while the camera opens its exposure"""
+    bed = part == 'bed'; a, b, c = ss(13., 16.5, t), ss(19., 22.7, t) if bed else ss(25.2, 26.75, t) if part == 'water' else ss(23.6, 26.4, t), ss(28.3, 29.3, t) if part == 'water' else ss(30., 33.5, t); d = 1-(ss(0., .35, t) if bed else ss(.15, 1.3, t))
     return {k: float(v) for k, v in {5: d, 4: (1-a)*(1-d), 3: a*(1-b)*(1-d), 2: b*(1-c)*(1-d), 1: c*(1-d)}.items() if v > 1e-3}
 
 # ---- the diver: SAM boxes (x0, y0, x1, y1) in source px every half second of the clip -----------------------------------------------------
