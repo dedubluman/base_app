@@ -153,45 +153,77 @@ def test(show=True):
     return R
 
 
-# ---------- polish: pieces SAM is undecided about (logit near 0) flip between pictures. SAM's own evidence, averaged over +-9 source frames along the motion, decides
-# where to click; the decoder then runs again on the picture's own features. The dark fin membrane counts as eel, as in photo C (phased in over t 22-24, where it appears)
+# ---------- the dark fin membrane right of the lobe (raw L 10-16) renders black as rock (L 1.3) and as eel (L 0.6); photo C has 1.2 and its outline leaves most of it out. So it is rock
+# in every picture: where the zone is dark, SAM's logit (which hovers within +-0.5 at the tip) must be above 0.8 to count as eel. Speckled lobe and bright rim (L > 20) are not touched
+def zone(n, m, X, Y):
+    """position in the eel's box; the table box is moved to the measured left and top edge, because the right edge is the undecided one"""
+    b = bbox(m); t = np.array(M.expect(n / FPS)[0], float); t += np.tile(b[:2] - t[:2], 2); return (X - t[0]) / (t[2] - t[0]), (Y - t[1]) / (t[3] - t[1])
+def membrane(n, crop, m):
+    """288 x 288 map to add to the logits"""
+    if n / FPS < 18.5: return np.zeros((288, 288), np.float32)
+    x0, y0, s = crop; k = s / 288; g = (np.arange(288) + .5) * k - .5; X, Y = np.meshgrid(x0 + g, y0 + g); fx, fy = zone(n, m, X, Y); L = cv2.warpAffine(M.blur(M.lab(den(n))[..., 0], 3.), np.array([[k, 0, x0 + k / 2 - .5], [0, k, y0 + k / 2 - .5]]), (288, 288), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    return -.8 * M.ss(18.5, 20., np.float32(n / FPS)) * M.ss(.72, .78, fx) * (1 - M.ss(.58, .66, fy)) * (1 - M.ss(16, 20, L))
+
+
+# ---------- polish: other pieces SAM is undecided about flip between pictures too. SAM's own evidence, averaged over +-9 source frames along the motion, decides where to click;
+# the decoder then runs again on the picture's own features. Reads work/mask_sam, writes work/mask
+SAMM = WORK / "mask_sam"
+def logits(n): z = np.load(SAMM / f"{n:04d}.npz"); return z["logits"].astype(np.float32), z["crop"]
 def evidence(n):
-    """SAM logits as a half-size map, -4..4"""
-    z = np.load(MASKS / f"{n:04d}.npz"); return mask(n) * 8. - 4. if str(z["how"]) == "flow" else np.clip(to_half(np.clip(z["logits"].astype(np.float32), -4, 4) + 4, z["crop"]) - 4, -4, 4)
-def consensus(n, U):
+    """SAM logits as a half-size map, -4..4. On photo A the reference outline is added, so the first pictures settle on it"""
+    lg, crop = logits(n); e = np.clip(to_half(np.clip(lg, -4, 4) + 4, crop) - 4, -4, 4); return np.clip(e + M.outline("A", W // 2, H // 2) * 8 - 4, -4, 4) if n == ANCHOR["A"] else e
+def consensus(n, U, m):
     """0/1 half-size target of picture n, and the averaged evidence"""
-    m = mask(n); b = bbox(m); w = CR.window(b); g = lambda j: cv2.cvtColor(CR.cut(half(j), w), cv2.COLOR_RGB2GRAY); c1 = g(n); h, k = c1.shape; X, Y = np.meshgrid(np.arange(k, dtype=np.float32), np.arange(h, dtype=np.float32)); dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM); i = U.index(n); s = CR.cut(evidence(n), w) * 1.; q = 1.
+    b = bbox(m); w = CR.window(b); g = lambda j: cv2.cvtColor(CR.cut(half(j), w), cv2.COLOR_RGB2GRAY); c1 = g(n); h, k = c1.shape; X, Y = np.meshgrid(np.arange(k, dtype=np.float32), np.arange(h, dtype=np.float32)); dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM); i = U.index(n); s = CR.cut(evidence(n), w) * 1.; q = 1.
     for j in U[max(i - 4, 0):i + 5]:
         if j == n or abs(j - n) > 9: continue
         f = dis.calc(c1, g(j), None); v = np.exp(-.5 * ((j - n) / 4.) ** 2); s = s + v * cv2.remap(CR.cut(evidence(j), w).astype(np.float32), X + f[..., 0], Y + f[..., 1], cv2.INTER_LINEAR, borderValue=-4); q += v
-    s = s / q; thr = np.zeros_like(s); xs, ys = X * 2 + w[0], Y * 2 + w[1]
-    if n / FPS > 22: thr[(xs > b[0] + .68 * (b[2] - b[0])) & (ys > b[1] + .08 * (b[3] - b[1])) & (ys < b[1] + .55 * (b[3] - b[1]))] = -.8 * min((n / FPS - 22) / 2, 1)
-    o = np.zeros_like(m); o[w[1] // 2:(w[1] + CR.WH) // 2, w[0] // 2:(w[0] + CR.WW) // 2] = s > thr; e = np.full(m.shape, -4., np.float32); e[w[1] // 2:(w[1] + CR.WH) // 2, w[0] // 2:(w[0] + CR.WW) // 2] = s - thr; return one_blob(o), e
+    e = np.full(m.shape, -4., np.float32); e[w[1] // 2:(w[1] + CR.WH) // 2, w[0] // 2:(w[0] + CR.WW) // 2] = s / q; return one_blob(e > 0), e
+# ---------- neck and cheek (t 4.8-11.2). Behind the lowered head SAM hesitates on the brown speckled neck and on the gravel-like cheek (logit -1..-4) and leaves them out in every picture alike,
+# which no comparison with the neighbours can show. The picture itself separates them: cheek b* < -0.3 against +1..+3 on the rock, neck L > 20 against 17-19 in the hole, and SAM's own logit
+# drops below -5 at their outer edge. They give clicks and a mask prompt, the decoder draws the edge again
 thick = lambda z: float(cv2.distanceTransform(np.pad(z.astype(np.uint8), 1), cv2.DIST_L2, 5).max()) * 4
-def polish(k, n_, U, lim=5., dst=None):
-    """writes the polished masks beside the originals (work/mask_p), so that every picture sees the unpolished evidence of its neighbours"""
-    torch.set_num_threads(1); torch.set_flush_denormal(True); S = Clicker(); dst = WORK / "mask_p"; dst.mkdir(exist_ok=True); o = []
-    for n in U[k::n_]:
-        if (dst / f"{n:04d}.npz").exists(): continue
-        z = np.load(MASKS / f"{n:04d}.npz"); r = {q: z[q] for q in z.files if q not in ("bits", "how")}; m = mask(n); T, ev = consensus(n, U); e = lambda m: max(thick(T & (1 - m)), thick(m & (1 - T))); e0 = e(m); how = str(z["how"]); best = (e0, m, None, 0)
-        if e0 > lim and how == "sam":
-            S.load(n); crop = S.crop; cell = crop[2] / 288; G = (to_grid(T, crop) > .5).astype(np.uint8); pos, neg = prompts(G, cell); lg = z["logits"].astype(np.float32); cur = m
+def left_out(n, m, lg, crop):
+    """0/1 half-size maps: cheek and neck outside the mask m"""
+    hs = lambda q: cv2.resize(M.blur(q, 3.), (W // 2, H // 2), interpolation=cv2.INTER_AREA); q = M.lab(den(n)); L, B = hs(q[..., 0]), hs(q[..., 2]); X, Y = np.meshgrid(np.arange(W // 2) * 2., np.arange(H // 2) * 2.); b = bbox(m); t = np.array(M.expect(n / FPS)[0], float); t += np.tile(b[:2] - t[:2], 2)
+    fx, fy = (X - t[0]) / (t[2] - t[0]), (Y - t[1]) / (t[3] - t[1]); z = (m == 0) & (cv2.dilate(m, M.ELL(35)) > 0) & (to_half(np.clip(lg, -6, 6) + 6, crop) - 6 > -5) & (L > 20); op = lambda z: cv2.morphologyEx(z.astype(np.uint8), cv2.MORPH_OPEN, M.ELL(3)); return op(z & (fx > .35) & (fy > .45) & (B < -.3)), op(z & (fx < .45) & (fy > .25) & (fy < .97))
+def complete(k, n_):
+    """reads work/mask_det (the solver's masks), writes work/mask_sam"""
+    torch.set_num_threads(1); torch.set_flush_denormal(True); S = Clicker(); o = []; bad = []
+    for n in [n for n in used() if 4.8 <= n / FPS <= 11.2][k::n_]:
+        z = np.load(WORK / "mask_det" / f"{n:04d}.npz"); r = {q: z[q] for q in z.files if q not in ("bits", "how")}; lg, crop = z["logits"].astype(np.float32), z["crop"]; m = one_blob(to_half(sig(lg), crop) > .5); parts = left_out(n, m, lg, crop); T = one_blob(M.blur(cv2.morphologyEx(m | parts[0] | parts[1], cv2.MORPH_CLOSE, M.ELL(6)).astype(np.float32), 2.) > .5); add = T & (1 - m)
+        if add.sum() * 4 < 150: continue
+        S.load(n); G = (to_grid(T, crop) > .5).astype(np.uint8); pos, neg = prompts(G, crop[2] / 288); pos += [q[:2] for p in parts for q in inner((to_grid(p, crop) > .5).astype(np.uint8), 2, 1.5)]; q, _ = S.click(np.where(G > 0, np.maximum(lg, 4), np.minimum(lg, -4)), pos, neg); c = one_blob(to_half(sig(q), crop) > .5); got = (c & add).sum() / add.sum(); over = thick(c & (1 - T))
+        if got < .8 or over > 8: bad.append((n, round(float(got), 2), over)); q = np.where((G > 0) & (q < 1), 1., np.where((G == 0) & (q > -1), -1., q)).astype(np.float32); c = one_blob(to_half(sig(q), crop) > .5)
+        r.update(logits=q.astype(np.float16), completed=int(add.sum() * 4)); np.savez(SAMM / f"tmp_{n:04d}.npz", bits=np.packbits(c.astype(np.uint8)), how="sam", **r); (SAMM / f"tmp_{n:04d}.npz").rename(SAMM / f"{n:04d}.npz"); o.append((n, int(add.sum() * 4), round(float(got), 2), round(over)))
+    print(f"[complete{k}] (picture, px added, share the decoder took, px beyond)", o, "| target drawn directly:", bad, flush=True)
+def polish(k, n_, N, lim=5.):
+    torch.set_num_threads(1); torch.set_flush_denormal(True); S = Clicker(); MASKS.mkdir(exist_ok=True); o = []; U = used(); X, Y = np.meshgrid(np.arange(W // 2) * 2., np.arange(H // 2) * 2.)
+    for n in N[k::n_]:
+        z = np.load(SAMM / f"{n:04d}.npz"); r = {q: z[q] for q in z.files if q not in ("bits", "how")}; crop = z["crop"]; lg0 = z["logits"].astype(np.float32); m = one_blob(to_half(sig(lg0), crop) > .5); T, ev = consensus(n, U, m)
+        ok = np.ones_like(m)                             # the membrane is not judged here
+        if n / FPS > 18.5: fx, fy = zone(n, m, X, Y); ok[(fx > .72) & (fy > .1) & (fy < .66) & (M.blur(cv2.resize(M.lab(den(n))[..., 0], (W // 2, H // 2), interpolation=cv2.INTER_AREA), 1.5) < 20)] = 0
+        sure = ((to_half(np.clip(lg0, -4, 4) + 4, crop) - 4 > 1) & (T > 0)); e = lambda c: max(thick(T & (1 - c) & ok), thick(c & (1 - T) & ok)); e0 = e(m); best = (e0, m, lg0, 0)
+        if e0 > lim:
+            S.load(n); cell = crop[2] / 288; G = (to_grid(T, crop) > .5).astype(np.uint8); K = to_grid(ok, crop) > .5; free = lambda p: [q[:2] for q in p if K[min(int(q[1] * 288), 287), min(int(q[0] * 288), 287)]]; pos, neg = [free(p) for p in prompts(G, cell)]; lg = lg0; cur = m
+            good = lambda c: c[0] < best[0] and iou(c[1] & ok, T & ok) > iou(m & ok, T & ok) - .002 and thick(sure & (c[1] == 0) & (ok > 0)) <= lim       # skin SAM was sure about is never given up
             for t in range(1, 4):
-                c = (to_grid(cur, crop) > .5).astype(np.uint8); pos = pos + [q[:2] for q in inner(G & (1 - c), 2, 1.)]; neg = neg + [q[:2] for q in inner(c & (1 - G), 2, 1.)]; lg, _ = S.click(lg, pos, neg); cur = one_blob(to_half(sig(lg), crop) > .5); c = (e(cur), cur, lg, t)
-                if c[0] < best[0] and iou(cur, T) > iou(m, T) - .002: best = c
+                c = (to_grid(cur, crop) > .5).astype(np.uint8); pos = pos + free(inner(G & (1 - c), 2, 1.)); neg = neg + free(inner(c & (1 - G), 2, 1.)); lg, _ = S.click(lg, pos, neg); cur = one_blob(to_half(sig(lg), crop) > .5); c = (e(cur), cur, lg, t)
+                if good(c): best = c
                 if best[0] <= lim: break
             if best[0] > lim:                            # still undecided: the averaged evidence breaks the tie, only where this picture's own logit is within +-0.8
-                lg = (best[2] if best[2] is not None else z["logits"]).astype(np.float32); g = to_grid(ev, crop); q = np.where(np.abs(lg) < .8, lg + np.clip(g, -.8, .8), lg); cur = one_blob(to_half(sig(q), crop) > .5); c = (e(cur), cur, q, 9)
-                if c[0] < best[0]: best = c
-            if best[3]: r.update(logits=best[2].astype(np.float16), polished=best[3])
+                q = np.where(np.abs(best[2]) < .8, best[2] + np.clip(to_grid(ev, crop), -.8, .8), best[2]); cur = one_blob(to_half(sig(q), crop) > .5); c = (e(cur), cur, q, 9)
+                if good(c): best = c
             o.append((n, round(e0), round(best[0]), best[3]))
-        np.savez(dst / f"tmp_{n:04d}.npz", bits=np.packbits(best[1].astype(np.uint8)), how=how, **r); (dst / f"tmp_{n:04d}.npz").rename(dst / f"{n:04d}.npz")
+        if best[3]: best = (best[0], best[1], np.where(to_grid(ok, crop) > .5, best[2], np.minimum(best[2], lg0)), best[3])       # clicks may not pull the membrane in
+        a = membrane(n, crop, best[1]); full = one_blob(to_half(sig(best[2] + a), crop) > .5) if a.any() else best[1]; r.update(logits=(best[2] + a).astype(np.float16), polished=best[3]); save(n, full, r, "sam")
     print(f"[polish{k}] (picture, px before, px after, tries; 9 = tie broken)", o, flush=True)
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "solve": follow([q for q in a[1:] if q[0] != "-"] or list(CR.chains()), "--force" in a)
-    elif a[0] == "polish": U = used(); lo, hi = (float(a[3]), float(a[4])) if len(a) > 4 else (0, 99); polish(int(a[1]), int(a[2]), [n for n in U if lo <= n / FPS <= hi])
-    elif a[0] == "adopt": MASKS.rename(WORK / "mask_sam"); (WORK / "mask_p").rename(MASKS)
+    elif a[0] == "polish": lo, hi = (float(a[3]), float(a[4])) if len(a) > 4 else (0, 99); polish(int(a[1]), int(a[2]), [n for n in used() if lo <= n / FPS <= hi])
+    elif a[0] == "adopt": MASKS.rename(WORK / "mask_det"); SAMM.mkdir(); [os.link(p, SAMM / p.name) for p in (WORK / "mask_det").glob("[0-9]*.npz")]      # once, after the solver; then complete, polish
+    elif a[0] == "complete": complete(int(a[1]), int(a[2]))
     else: test()
