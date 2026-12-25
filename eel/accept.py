@@ -17,10 +17,12 @@ def one(j):
     from .eyes import load; from .cam import cam
     x = M.lab(pic(j)); a = rd(frame(j, FR, "_a")).astype(np.float32) / 65535; e = rd(frame(j, FR, "_e")).astype(np.float32) / 255; far = cv2.dilate((a > .02).astype(np.uint8), M.ELL(3)) == 0; L, A, B = x[..., 0], x[..., 1], x[..., 2]; blue, red = big(far & (B < -10) & (A > -4)), big(far & (A > 6)); inn = a > .97; rock = cv2.dilate((a > .02).astype(np.uint8), M.ELL(20)) == 0
     o = dict(j=j, blue=blue, red=red, eel=[float(q[inn & (e < .02)].mean()) for q in (L, A, B)], rock=[float(q[rock].mean()) for q in (L, A, B)])
-    k, l, s, c = cv2.connectedComponentsWithStats((e > .6).astype(np.uint8))
-    if k > 1:
-        q = l == 1 + s[1:, 4].argmax(); lit = q & (L > 12); o.update(eye_a=float(np.median(A[lit])) if lit.any() else None, eye_n=int(q.sum()), pupil=float(np.percentile(L[q], 5)), eye_c=c[1 + s[1:, 4].argmax()].tolist()); near = cv2.dilate(q.astype(np.uint8), M.ELL(25)) > 0; r = near & (A > 14) & (L > 8) & (a > .5) & ~((e > .02) & ~(cv2.dilate(q.astype(np.uint8), M.ELL(6)) > 0))      # red pixels around the near eye, far eye excluded
-        o.update(red_c=[float(np.nonzero(r)[1].mean()), float(np.nonzero(r)[0].mean())] if r.any() else None, red_out=int((r & (cv2.dilate(q.astype(np.uint8), M.ELL(4)) == 0)).sum()))
+    # both eyes: the near one is the right-hand piece of the eye mask, the far one the piece 1.5 to 5 half lengths to its left
+    k, l, s, c = cv2.connectedComponentsWithStats((e > .5).astype(np.uint8)); P = sorted([i for i in range(1, k) if s[i, 4] >= 15], key=lambda i: -c[i][0])
+    for nm, i in (("eye", next(iter(P), None)), ("far", max(P[1:], key=lambda i: s[i, 4], default=None))):
+        if i is None: continue
+        q = l == i; lit = q & (L > 12); other = (cv2.dilate(((e > .02) & (np.abs(np.arange(OW) - c[i][0])[None] > .5 * abs(c[P[0]][0] - (c[P[1]][0] if len(P) > 1 else c[P[0]][0] - 80)))).astype(np.uint8), M.ELL(4)) > 0); r = (cv2.dilate(q.astype(np.uint8), M.ELL(22)) > 0) & (A > 14) & (L > 8) & (a > .5) & ~other      # red pixels around this eye, the other eye excluded
+        o.update({nm + "_a": float(np.median(A[lit])) if lit.any() else None, nm + "_b": float(np.median(B[lit])) if lit.any() else None, nm + "_n": int(q.sum()), nm + "_p": float(np.percentile(L[q], 5)), nm + "_c": c[i].tolist(), nm + "_red": float(np.maximum(A - 5, 0)[cv2.dilate(q.astype(np.uint8), M.ELL(8)) > 0].sum()), nm + "_rc": [float(np.nonzero(r)[1].mean()), float(np.nonzero(r)[0].mean())] if r.any() else None, nm + "_out": int((r & (cv2.dilate((e > .3).astype(np.uint8), M.ELL(4)) == 0)).sum())})
     # outline: mean L of thin shells inside and outside, against the smooth step between the clean sides
     d = np.where(a > .5, -cv2.distanceTransform((a > .5).astype(np.uint8), cv2.DIST_L2, 5), cv2.distanceTransform((a <= .5).astype(np.uint8), cv2.DIST_L2, 5)); o["prof"] = [float(L[(d >= r) & (d < r + 2)].mean()) for r in range(-12, 14, 2)]; o["g"] = cv2.resize(M.blur(L, 1.5), (OW // 4, OH // 4), interpolation=cv2.INTER_AREA).astype(np.float16); o["m"] = cv2.resize(rock.astype(np.uint8) * 255, (OW // 4, OH // 4), interpolation=cv2.INTER_AREA) > 250; return o
 
@@ -30,9 +32,12 @@ def main():
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(DST), "-pix_fmt", "yuv420p", "-f", "rawvideo", str(YUV)], check=True); n = YUV.stat().st_size // FO; x, fr = ramp(); t = x / FPS
     with Pool(4) as P: R = P.map(one, range(n), chunksize=5)
     print("colour leaks: blue frames", [(r["j"], r["blue"]) for r in R if r["blue"][0]][:12], "red frames", [(r["j"], r["red"]) for r in R if r["red"][0]][:12], "| largest sub-threshold piece", max(max(r["blue"][1], r["red"][1]) for r in R))
-    ea = np.array([r.get("eye_a") if r.get("eye_a") is not None else np.nan for r in R]); at = lambda a, b: np.nanmedian(ea[(t >= a) & (t <= b)]); pu = np.array([r.get("pupil", np.nan) for r in R]); print("near eye a*: t0 %.1f  t13 %.1f  t18-22 %.1f  t29+ %.1f; pupil L max %.2f; no lit ring in %d frames" % (at(0, .3), at(12.7, 13.3), at(18, 22), at(29, 99), np.nanmax(pu), np.isnan(ea).sum()))
-    off = np.array([np.hypot(*(np.array(r["red_c"]) - r["eye_c"])) if r.get("red_c") else np.nan for r in R]); sy = np.array([f[0] == "rife" for f in fr]); print("red against eye ellipse: centre offset real median %.2f max %.2f, synthetic median %.2f max %.2f px; red pixels > 4 px outside the ellipse, max %d" % (np.nanmedian(off[~sy]), np.nanmax(off[~sy]), np.nanmedian(off[sy]), np.nanmax(off[sy]), max(r.get("red_out", 0) for r in R)))
     from scipy.ndimage import gaussian_filter1d as gf
+    sy = np.array([f[0] == "rife" for f in fr])
+    for nm, w in (("eye", "near eye"), ("far", "far eye")):
+        g = lambda k: np.array([np.nan if r.get(nm + k) is None else r[nm + k] for r in R], float); ea, eb = g("_a"), g("_b"); at = lambda q, a, b: np.nanmedian(q[(t >= a) & (t <= b)]); off = np.array([np.hypot(*(np.array(r[nm + "_rc"]) - r[nm + "_c"])) if r.get(nm + "_rc") else np.nan for r in R]); red = g("_red"); red = (red - gf(red, 3, mode="nearest")) / np.maximum(gf(red, 3, mode="nearest"), 1) * 100
+        print(f"{w}: in {int((~np.isnan(ea)).sum())} of {n} frames; lit ring a* / b*", " ".join(f"t{a:g}-{b:g} {at(ea, a, b):.1f}/{at(eb, a, b):.1f}" for a, b in ((0, .3), (6, 7), (9.5, 10.5), (12.7, 13.3), (15, 17), (18, 22), (24, 26), (29, 99))), f"; darkest 5 % L: median {np.nanmedian(g('_p')):.1f} max {np.nanmax(g('_p')):.2f}")
+        print(f"   red against its mask: centre offset real median {np.nanmedian(off[~sy]):.2f} max {np.nanmax(off[~sy]):.2f}, synthetic median {np.nanmedian(off[sy]):.2f} max {np.nanmax(off[sy]):.2f} px; red pixels > 4 px outside, max {max(r.get(nm + '_out', 0) for r in R)}; redness from frame to frame rms {np.nanstd(red):.1f} %, max {np.nanmax(np.abs(red)):.1f} %")
     for k in ("eel", "rock"): q = np.array([r[k] for r in R]); print(f"flicker {k}: std L, a, b", np.round((q - gf(q, 6, axis=0, mode="nearest")).std(0), 3), "max", np.round(np.abs(q - gf(q, 6, axis=0, mode="nearest")).max(0), 2))
     # shake: rock motion between output frames, at the picture centre
     G = [np.clip(r["g"].astype(np.float32) * 6, 0, 255).astype(np.uint8) for r in R]; V = [np.zeros(2)]

@@ -3,7 +3,7 @@ python -m eel.grade k n [--frames a,b] [--force]"""
 import sys, time, argparse
 from .base import *
 from .masks import one_blob, mask
-from .eyes import load as eyes
+from .eyes import load as eyes, far_mask
 from .cam import cam
 from .look import looks
 
@@ -19,8 +19,24 @@ def matte(n, src, C, r=4, eps=3e-4):
     g = M.blur((guided_filter(y, a, r, eps) > .5).astype(np.float32), 1.3); return np.where(band, np.clip(g, 0, 1), m).astype(np.float32)
 
 
+def contour(o, a, r, e=0., ks=.5, ko=.9, so=12.):
+    """no dark outline the photos do not have. The look leaves the hole beside neck and throat 1-3 L lighter than photos A, B, C and the turning edge of the skin 1-3 L darker, so skin that is
+    brighter than the hole in the footage ends up darker than it, as a thin black line. Only there, both sides meet half way. o: graded Lab, a: alpha, r: raw L in output px, e: eyes (left alone)"""
+    m = (a > .5).astype(np.uint8); di, do = cv2.distanceTransform(m, cv2.DIST_L2, 5), cv2.distanceTransform(1 - m, cv2.DIST_L2, 5); near = ((a < .02) & (do > 4) & (do < 28)).astype(np.float32); c = M.blur(near, 8.); H, Hr = M.mb(o[..., 0], near, 8.), M.mb(r, near, 8.); hole = (1 - M.ss(19, 23, Hr)) * M.ss(.01, .04, c)
+    D = np.maximum(H - o[..., 0], 0) * hole * M.ss(2, 6, M.blur(r, 1.) - Hr) * (1 - M.ss(16, 30, di)) * M.ss(.02, .5, a) * (1 - e); q = ((di > 1) & (di < 16)).astype(np.float32); out = M.mb(D, q, so) * M.ss(.002, .03, M.blur(q, so)) * (1 - M.ss(4, 42, do)) * (1 - M.ss(19, 23, M.blur(r, 1.5)))
+    L = o[..., 0] + a * ks * M.blur(D, .8); n = np.maximum(L - (1 - a) * np.minimum(ko * out, .6 * L), 0); x = o.copy(); x[..., 0] = n; x[..., 1:] *= np.where(n < L, n / np.maximum(L, .05), 1)[..., None]; return x
+
+
+def render(n, src, C, E, B, G):
+    """M.render() as supplied, plus contour() and one thing the user asked for afterwards: the far eye is red too. It gets the look of the near eye at full strength, on SAM's own mask and to the end
+    (the supplied code tints it at half strength and stops at t 29.4)"""
+    x = M.lab(cv2.warpAffine(src.astype(np.float32), C, (OW, OH), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT_101)); s = np.hypot(C[0, 0], C[1, 0]); I = np.linalg.inv(np.vstack([C, [0, 0, 1]])); Y, X = np.mgrid[0:OH, 0:OW].astype(np.float32)
+    q = E[n]["near"]; near = [*(I @ [q[0], q[1], 1])[:2], q[2] / s, q[3] / s, q[4] - np.degrees(np.arctan2(C[1, 0], C[0, 0]))]; a = M.edge(x, matte(n, src, C), max(round(6 * OW / 1080), 2)); e = np.maximum(M.ellipse(near, X, Y, 2.), far_mask(n, C, x[..., 0], a))
+    o = M.grade(B, G, x, a, e, M.weights(n / FPS), (X + .5) / OW * 2 - 1, (Y + .5) / OH * 2 - 1, W / 736 / s); return M.rgb(contour(o, a, x[..., 0], e)), a, e
+
+
 def picture(n, C, E, B, G, dst=GRD, k=0):
-    src = den(n); o, a, e = M.render(src, matte(n, src, C[n]), E[n]["near"], E[n]["far"], C[n], n / FPS, B, G)
+    o, a, e = render(n, den(n), C[n], E, B, G)
     cv2.imwrite(str(dst / f"{n:04d}_a.png"), np.rint(np.clip(a, 0, 1) * 65535).astype(np.uint16)); cv2.imwrite(str(dst / f"{n:04d}_e.png"), np.rint(e * 255).astype(np.uint8)); save16(dst / f"tmp{k}.png", o); (dst / f"tmp{k}.png").rename(dst / f"{n:04d}.png"); return o, a, e
 
 

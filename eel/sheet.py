@@ -18,12 +18,13 @@ def test_sheet(dst, N, cols=6):
     R = [np.hstack(s[i:i + cols]) for i in range(0, len(N), cols) for s in (up, dn)]; cv2.imwrite(dst, np.vstack(R)[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 93])
 
 
-def final_sheet(dst, J=(0, 30, 62, 95, 130, 180, 235, 290, 345, 420, 500, 590)):
-    c = cv2.VideoCapture(str(REPO / "output/moray_graded_9x16.mp4")); T = []; j = 0
+def final_sheet(dst, J=(0, 56, 66, 72, 83, 92, 117, 200, 300, 440, 489, 590), full=(0, 300, 590)):
+    """12 frames of the MP4: whole frames for the look of the picture, the rest cropped to 620 px around the eel for the outline"""
+    c = cv2.VideoCapture(str(REPO / "output/moray_graded_9x16.mp4")); T = []; j = 0; x = ramp()[0]
     while True:
         ok, f = c.read()
         if not ok: break
-        if j in J: T.append(put(np.ascontiguousarray(cv2.resize(f, (405, 720), interpolation=cv2.INTER_AREA)), f"{j} {j / 30:.1f}s"))
+        if j in J: f = f if j in full else f[449:1551, 230:850]; T.append(put(np.ascontiguousarray(cv2.resize(f, (405, 720), interpolation=cv2.INTER_AREA)), f"{j}: source t {x[j] / FPS:.1f}"))
         j += 1
     cv2.imwrite(dst, np.vstack([np.hstack(T[:6]), np.hstack(T[6:])]), [cv2.IMWRITE_JPEG_QUALITY, 94])
 
