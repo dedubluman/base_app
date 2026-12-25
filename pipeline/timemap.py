@@ -2,7 +2,8 @@
   out[j] = {u, v, s: [(a, b, frac)]}: frac 0 = picture a as it is, otherwise RIFE(a, b, frac); used = pictures to process;
   mean = pictures that are the linear-light mean of n-1, n, n+1 (stored under the centre frame n).
 Two additions: 1x sections are shifted by at most one frame onto the parity that holds reference B / the distinct frames, and in sections
-below 2.4x a duplicate written by the camera is replaced by RIFE between its nearest distinct neighbours.   python -m pipeline.timemap"""
+below 2.4x a duplicate written by the camera is replaced by RIFE between its nearest distinct neighbours. Synthetic frames are then placed for even time
+steps (even).   python -m pipeline.timemap"""
 import json
 import numpy as np
 from pathlib import Path
@@ -58,9 +59,19 @@ def build(dups=(), want=None, last=1608):
     return F, out, used, sorted(mean), clash
 
 
+def even(out, fps=60000 / 1001):
+    """last touch: synthetic frames sit inside their pair so that the time steps change as evenly as the real frames around them allow (rounding had left steps
+    of 3, 2, 3 source frames in the pan at t 25). Real frames and the pictures used stay as they are -> frames that changed"""
+    from scipy.optimize import lsq_linear
+    n = len(out); a, b, f = (np.array([o["s"][0][c] for o in out], float) for c in range(3)); S = a + f * (b - a); u = np.array([o["u"] for o in out], float); syn = f > 0; k = np.flatnonzero(syn); D = np.diff(np.eye(n), 2, axis=0) / np.maximum(np.gradient(u)[1:-1], .4)[:, None]; m = .06 * (b - a)[k]
+    S[k] = lsq_linear(D[:, k], -D[:, ~syn] @ S[~syn], bounds=(a[k] + m, b[k] - m)).x; new = (S - a) / np.maximum(b - a, 1); ch = [int(j) for j in k if abs(new[j] - f[j]) * (b[j] - a[j]) > .06]
+    for j in ch: out[j]["s"] = [(*out[j]["s"][0][:2], round(float(new[j]), 4))]
+    return ch
+
+
 if __name__ == "__main__":
     D = np.load(W / "diff.npy"); dups = [int(i) for i in np.flatnonzero(D < .5)]; json.dump(dups, open(W / "dups.json", "w")); A = {int(k): v for k, v in json.loads((W / "anchors.json").read_text()).items()}
-    F, out, used, mean, clash = build(dups, A); json.dump(dict(out=out, used=used, mean=mean), open(W / "timemap.json", "w"))
+    F, out, used, mean, clash = build(dups, A); print("moved inside their pair:", even(out)); json.dump(dict(out=out, used=used, mean=mean), open(W / "timemap.json", "w"))
     u = np.array([o["u"] for o in out]); rife = [o for o in out if o["s"][0][2] > 0]; key = [tuple(o["s"][0]) for o in out]; rep = [j for j in range(1, len(key)) if key[j] == key[j - 1]]
     t = np.array(used) / FPS
     print(f"free speed {F:.2f}x | {len(out)} output frames | used pictures {len(used)}: t<20.2 {int((t < 20.2).sum())}, 3-frame means {len(mean)}, single {len(used) - len(mean)} | RIFE frames {len(rife)} | repeated outputs {rep} | clash {clash} | dups {len(dups)}")

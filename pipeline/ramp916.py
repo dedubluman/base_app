@@ -4,7 +4,7 @@ synthetic frame is matched to its two real neighbours: RIFE softens fine texture
 import argparse, json, time
 import numpy as np, cv2
 from .common import *
-CROP = WORK / "crop"; OUT = WORK / "out"; BANDS = ((0., 1.2), (1.2, 2.8))
+CROP = WORK / "crop_s"; OUT = WORK / "out"; BANDS = ((0., 1.2), (1.2, 2.8))
 g = lambda a, s: a if s == 0 else cv2.GaussianBlur(a, (0, 0), s)
 
 
@@ -18,8 +18,8 @@ def match_detail(o, a, b, f, r=22., cap=1.7):
 
 def main(k, n, th, rng=None):
     import torch; from .rife import RIFE
-    torch.set_num_threads(th); cv2.setNumThreads(1); torch.set_flush_denormal(True); OUT.mkdir(exist_ok=True); T = json.loads((WORK / "timemap.json").read_text())["out"]; J = [j for j in range(*(rng or (0, len(T)))) if not (OUT / f"{j:04d}.png").exists()]; R = [j for j in J if T[j]["s"][0][2] > 0]; Q = [j for j in J if T[j]["s"][0][2] == 0]; net = None; t0 = time.time(); G = []
-    sh = lambda i: cv2.imread(str(CROP / f"{i:04d}_sharp.png"), 0).astype(np.float32); img = lambda i: load16(CROP / f"{i:04d}.png"); mine = np.array_split(np.array(Q, int), n)[k].tolist() + np.array_split(np.array(R, int), n)[k].tolist()
+    torch.set_num_threads(th); cv2.setNumThreads(1); torch.set_flush_denormal(True); OUT.mkdir(exist_ok=True); T = json.loads((WORK / "timemap.json").read_text())["out"]; J = range(*(rng or (0, len(T)))); R = [j for j in J if T[j]["s"][0][2] > 0]; Q = [j for j in J if T[j]["s"][0][2] == 0]; net = None; t0 = time.time(); G = []
+    sh = lambda i: cv2.imread(str(CROP / f"{i:04d}_sharp.png"), 0).astype(np.float32); img = lambda i: load16(CROP / f"{i:04d}.png"); mine = np.array_split(np.array(Q, int), n)[k].tolist() + np.array_split(np.array(R, int), n)[k].tolist(); mine = [j for j in mine if not (OUT / f"{j:04d}.png").exists()]      # split first, then skip: two processes must not count each other's files
     for c, j in enumerate(mine):
         a, b, f = T[j]["s"][0]
         if f == 0:                                             # a real picture goes through untouched

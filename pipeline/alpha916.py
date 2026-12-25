@@ -2,13 +2,13 @@
 lines and colours. Order: SAM consensus -> soft matte limited to it -> limbs SAM lost (body-dark or sun-lit skin that touches him) -> holes with
 water seen through him -> the stick as a straight tapered tube -> edge() -> gear / skin map.
    python -m pipeline.alpha916 k n [--frames a,b] | --decide | --second   -> work/oa/NNNN.png (alpha), _g.png (gear), _c.png (regions), .json (what was changed)"""
-import argparse, json, time
+import argparse, json, sys, time
 import numpy as np, cv2
 from .common import *
 from . import plan as PL, masks as MK, matte as MT, tested as TS
 OW, OH = 1080, 1920; OUT = WORK / "oa"; ELL = MK.ELL; PRT = MK.PARTS
 UV = np.stack(np.meshgrid(np.arange(OW, dtype=np.float32), np.arange(OH, dtype=np.float32)), -1)
-GEAR = {"shorts": .4, "flipper": .45, "snorkel mask": .4, "snorkel": .35, "hair": .3, "bracelet": .25}
+GEAR = {"shorts": .4, "flipper": .45, "snorkel mask": .36, "snorkel": .3, "hair": .3, "bracelet": .25}
 sc = lambda M: float(np.hypot(M[0, 0], M[1, 0]))
 _cam = {}
 
@@ -68,20 +68,20 @@ def compute(i, M, L, rgb, dec=None):
     z = MK.load(i)
     if "det" not in z: return None
     X, Y = src_xy(M); k = sc(M); kp = PL.FW / TS.W / k; cb = z["cb"].astype(float); P3 = [from288(z[q].astype(np.float32) / 255, cb, X, Y) for q in ("det", "ref", "un")]; lo3, hi3 = np.minimum.reduce(P3), np.maximum.reduce(P3); part = MK.parts288(z); info = dict(cand=[]); hz = head_zone(z, cb, X, Y)
-    S = from288(MK.combine(z), cb, X, Y); T, zone, ring = tube(i, z, X, Y, k); body = np.median(np.stack(P3), 0); keep = arm_in_front(body, T, zone); S = np.where(zone, np.where(keep, body, 0), S)
-    # soft matte, limited to the picture's own SAM mask dilated by 6 px; solid where all SAM answers agree
-    S = np.maximum(MK.clean(np.maximum(S, T).astype(np.float32), .004, .0002), T); b = S > .5
-    if b.sum() < 500: return None
-    cap = np.clip(cv2.GaussianBlur(cv2.dilate(b.astype(np.uint8), ELL(6)).astype(np.float32), (0, 0), 1.2), 0, 1); core = cv2.erode((b & ((lo3 > .5) | (T > .9))).astype(np.uint8), ELL(7)) > 0; g0 = L[..., 0] / 100; m = np.clip(guided_filter(g0, b.astype(np.float32), 4, 3e-4), 0, 1); acc = np.zeros_like(m); wa = np.zeros_like(m)
+    T, zone, ring = tube(i, z, X, Y, k); body = np.median(np.stack(P3), 0); keep = arm_in_front(body, T, zone); g0 = L[..., 0] / 100; acc = np.zeros_like(T); wa = np.zeros_like(T)
     for w, a, c in MT.matte(i):
         u, v = ((X - c[0] + .5) / c[2] - .5).astype(np.float32), ((Y - c[1] + .5) / c[2] - .5).astype(np.float32); hh, ww = a.shape; ok = np.clip(np.minimum(np.minimum(u, ww - 1 - u) / 12, (hh - 1 - v) / 12), 0, 1); acc += w * ok * np.clip(cv2.remap(a, u, v, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE), 0, 1); wa += w * ok
-    m = acc + (1 - wa) * m; info["matte"] = round(float(wa.max()), 2); sam = b.copy(); m = np.where(core, np.maximum(m, .999), np.minimum(m, cap)); state = (m >= .5).astype(np.uint8)[::2, ::2]
+    joined = from288(one_body(z), cb, X, Y) > .5; tidy = lambda v: np.maximum(np.where(joined, v, MK.clean(v, .004, .0002)), T); S0 = np.where(zone, np.where(keep, body, 0), from288(MK.combine(z), cb, X, Y)); S = np.where(zone, S0, np.clip(S0 + .35 * wa * (2 * acc - 1) * (1 - np.abs(2 * S0 - 1)), 0, 1))          # where SAM is undecided the matte of this very picture settles it
+    # soft matte, limited to the picture's own SAM mask dilated by 6 px; solid where all SAM answers agree
+    S = tidy(np.maximum(S, T).astype(np.float32)); b = S > .5; b0 = np.maximum(S0, T) > .5
+    if b.sum() < 500 or t > PL.GONE: return None
+    cap = np.clip(cv2.GaussianBlur(cv2.dilate(b.astype(np.uint8), ELL(6)).astype(np.float32), (0, 0), 1.2), 0, 1); core = cv2.erode((b & ((lo3 > .5) | (T > .9))).astype(np.uint8), ELL(7)) > 0; m = np.clip(guided_filter(g0, b.astype(np.float32), 4, 3e-4), 0, 1); m = acc + (1 - wa) * m; info["matte"] = round(float(wa.max()), 2); sam = b.copy(); m = np.where(core, np.maximum(m, .999), np.minimum(m, cap)); state = (m >= .5).astype(np.uint8)[::2, ::2]
 
     def weight(kind, q, A, p, score, force=False):
         """0..1: how much a doubtful region is taken for him (limb) or for water (hole); own score, or the decision steadied over the neighbours"""
-        C = info["cand"]; c = float(TS.ss(-.5, .5, np.float64(score))); near = [d for d in dec or [] if d[0] == kind and np.hypot(d[1] - p[0], d[2] - p[1]) < 14]
+        C = info["cand"]; c = float(TS.ss(-.5, .5, np.float64(score))); near = [d for d in dec or [] if d[0] == kind and np.hypot(d[1] - p[0], d[2] - p[1]) < max(14, .3 * A ** .5)]
         if near: c = min(near, key=lambda d: np.hypot(d[1] - p[0], d[2] - p[1]) + 10 * abs(np.log(d[3] / A)))[4]
-        c = 1. if force else c; C.append((kind, *p, A, round(float(score), 2), round(c, 3)))
+        eye = by_eye(i, kind, p, A); c = 1. if force else c if eye is None else float(eye) if kind in ("lit", "dark") else 1 - float(eye); C.append((kind, *p, A, round(float(score), 2), round(c, 3)))
         if len(C) < 250: state[q[::2, ::2]] = 1 + len(C)
         return c
     # local colours: water around him, his own dark body
@@ -90,11 +90,15 @@ def compute(i, M, L, rgb, dec=None):
     # limbs that SAM lost: body-dark or sun-lit skin blobs that touch him. One bright bubble nearby lifts the local maximum, so a dark limb is also clearly
     # darker than the water right there. From t 3 to the roll-over every such dark area belongs to him, elsewhere one answer or part has to support it
     dko = dk & (L[..., 0] < .6 * Pw[..., 0]); clear = 3. <= t < 16.3; lit = (L[..., 2] - Pw[..., 2] > 8) & (res > 7) & (L[..., 0] > 20); add = np.zeros_like(m); touch = cv2.dilate((m > .5).astype(np.uint8), ELL(2)) > 0
-    for nm, key in (("dark", (r < (.5 if clear else .42)) & (L[..., 0] < .65 * Pw[..., 0]) if t < 17.35 else np.zeros_like(dk)), ("lit", lit)):
+    if t < 15.6:                                               # measured on the whole clip: until then nothing but him is darker than L* 10, so a black blob is always he, touching or not
+        for q, A, p in comps(cv2.morphologyEx(((cv2.GaussianBlur(L[..., 0], (0, 0), 1.) < 8.5) & (m < .5) & ~zone).astype(np.uint8), cv2.MORPH_OPEN, ELL(3)), 150): q = (cv2.dilate(q.astype(np.uint8), ELL(3)) > 0) & (r < .5) & (m < .9) & ~zone; weight("dark", q, int(q.sum()), p, 3., True); add = np.maximum(add, q.astype(np.float32))
+        touch |= cv2.dilate((add > .5).astype(np.uint8), ELL(2)) > 0
+    for nm, key in (("dark", (r < (.5 if clear else .42)) & ((L[..., 0] < .65 * Pw[..., 0]) | (acc * wa > .7)) & (add < .5) if t < 17.35 else np.zeros_like(dk)), ("lit", lit)):
         for q, A, p in comps(cv2.morphologyEx((key & (m < (.9 if nm == "dark" and clear else .5)) & ~zone).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)), 90):
             if not (q & touch).any() or A > 60000: continue
             u = float(np.median(sup[q])); rq = float(np.median(r[q])); thin = nm == "lit" and hz[q].mean() < .3 and cv2.distanceTransform(q.astype(np.uint8), cv2.DIST_L2, 3).max() < 6
-            c = weight(nm, q, A, p, 10 * (u - (.14 if thin else .35)) if nm == "lit" else np.clip((.42 - rq) / .03 + .5, -2, 3) if clear else 10 * (u - .22), nm == "dark" and clear and int((q & dko).sum()) >= 200)
+            q3, w3 = np.median(L[q], 0), np.median(Pw[q], 0); fringe = 8 * float(TS.ss(2., 5., np.float64(w3[1] - q3[1]))) * (q3[0] > .7 * w3[0])         # as bright as the water but greener: the lens's colour fringe on the water, not skin (skin is less green)
+            c = weight(nm, q, A, p, 10 * (u - (.14 if thin else .35)) - fringe if nm == "lit" else np.clip((.42 - rq) / .03 + .5, -2, 3) if clear else 10 * (u - .22), nm == "dark" and clear and int((q & dko).sum()) >= 200)
             if c > .02: add = np.maximum(add, q * c)
     if add.any(): q = add > 0; e = cv2.morphologyEx((q | (m > .5)).astype(np.uint8), cv2.MORPH_CLOSE, ELL(2)) > 0; m = np.maximum(m, cv2.GaussianBlur((e * cv2.dilate(add.astype(np.float32), ELL(3))).astype(np.float32), (0, 0), .7)); sam |= add > .5
     # holes: water seen through him = a mixture of body and local water colour, told from sun-lit skin by the skin colours of this very picture
@@ -103,17 +107,97 @@ def compute(i, M, L, rgb, dec=None):
     cl = np.logical_or.reduce([np.zeros_like(b)] + [q[1] for q in cand]); hue = skin_curve(L[(cv2.erode(((sk > .6) & (lo3 > .5) & (m > .95) & (T < .05)).astype(np.uint8), ELL(4)) > 0) & ~(cv2.dilate(cl.astype(np.uint8), ELL(3)) > 0)]); fill = np.zeros_like(m); carve = np.zeros_like(m); yb = cv2.GaussianBlur(L[..., 0], (0, 0), 1.)
     for nm, q, A, p in cand:
         l, e = np.median(L[q], 0), np.median((F + mix[..., None] * d)[q], 0); D = float((np.hypot(*(l[1:] - hue(l[0]))) if hue else 9.) - np.hypot(*(l[1:] - e[1:]))); pure = float(np.percentile(mix[q], 85)); v = sum(float(np.median(u[q])) < .5 for u in P3); q8 = q.astype(np.uint8); rim = (cv2.dilate(q8, ELL(7)) > 0) & ~(cv2.dilate(q8, ELL(3)) > 0); rd = float((yb[rim] < l[0] - 15).mean())
-        s_ = hole_score(nm == "hole", D, v, pure, rd, t) + (3 if nm == "gap" else 2) * (float(np.median(hz[q])) > .5 and l[0] > .6 * float(np.median(Pw[..., 0][q]))); c = weight(nm, q, A, p, s_); big_ = cv2.dilate(q8, ELL(3)) > 0; carve = np.maximum(carve, h * big_ * c)        # hair, dive mask and snorkel are never as bright as the water
+        pw = np.median(Pw[q], 0); s_ = (-9 if clear and float(np.median(r[q])) < .42 else 0) + 8 * float(TS.ss(2., 5., np.float64(pw[1] - l[1]))) * (l[0] > .7 * pw[0]) + hole_score(nm == "hole", D, v, pure, rd, t) + (3 if nm == "gap" else 2) * (float(np.median(hz[q])) > .5 and l[0] > .6 * float(np.median(Pw[..., 0][q]))); c = weight(nm, q, A, p, s_); big_ = cv2.dilate(q8, ELL(3)) > 0; carve = np.maximum(carve, h * big_ * c)        # hair, dive mask and snorkel are never as bright as the water
         if nm == "gap": fill = np.maximum(fill, big_ * (1 - c))
     m = np.maximum(m, cv2.GaussianBlur(fill.astype(np.float32), (0, 0), .7)) if fill.any() else m; m = m * (1 - carve)
     # align the soft edge with the picture, then the tested edge solve; stick, watch and sun-lit rims keep their own edge
     band = cv2.dilate(((m > .02) & (m < .98)).astype(np.uint8), ELL(4)) > 0; m = np.where(band, np.clip(guided_filter(g0, m.astype(np.float32), 3, 1.5e-4), 0, 1), m); m = np.where(zone & ~keep, T, np.maximum(m, T)).astype(np.float32); a = TS.edge(L, m)[0]
-    rim = TS.ss(4.5, 8.5, res) * TS.ss(4., 9., L[..., 2] - Pw[..., 2]); a = np.maximum(a, m * np.maximum(rim, ws)); a = np.where(zone & ~keep, T, np.maximum(a, T)) * (1 - carve * (T < .3)); a = np.maximum(a, fill); big = MK.clean((a > .5).astype(np.float32), .002, 0) > .5; a = np.where(cv2.dilate((big | (add > .5)).astype(np.uint8), ELL(4)) > 0, a, 0).astype(np.float32)
+    rim = TS.ss(4.5, 8.5, res) * TS.ss(4., 9., L[..., 2] - Pw[..., 2]); a = np.maximum(a, m * np.maximum(rim, ws)); a = np.where(zone & ~keep, T, np.maximum(a, T)) * (1 - carve * (T < .3)); a = np.maximum(a, fill); a = np.maximum(a, TS.ss(4., 9., cv2.distanceTransform((m > .5).astype(np.uint8), cv2.DIST_L2, 5)) * m * ~zone); big = (MK.clean((a > .5).astype(np.float32), .002, 0) > .5) | ((a > .5) & joined); a = np.where(cv2.dilate((big | (add > .5)).astype(np.uint8), ELL(4)) > 0, a, 0).astype(np.float32)
+    if t < 15.6:                                               # black seam between his arm and the stick, inside the zone that otherwise belongs to the tube alone
+        q = cv2.morphologyEx(((cv2.GaussianBlur(L[..., 0], (0, 0), 1.) < 8.5) & zone & (a < .6)).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); n, lab, st, _ = cv2.connectedComponentsWithStats(q); a = np.maximum(a, cv2.GaussianBlur(cv2.dilate((np.isin(lab, 1 + np.flatnonzero(st[1:, 4] >= 60)) & (q > 0)).astype(np.float32), ELL(1)), (0, 0), .8))
+        a = np.maximum(a, seam(a, L, zone, Pw[..., 0]))
     if t > 19.3 and i in PL.means(): a = np.maximum(a, trail(a, L, F))
     a = np.clip(1.06 * a - .02, 0, 1)                           # his interior is solid: a value of .95 there would let the grade borrow its colour from a neighbour
     # the two mask tests of the brief on this picture: agreement with SAM, body-dark areas that touch the alpha from outside
-    o = a > .5; info["iou"] = round(float((o & b).sum() / max((o | b).sum(), 1)), 3); q = cv2.morphologyEx((dko & ~o).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); near = cv2.dilate(o.astype(np.uint8), ELL(2)) > 0; info["limb"] = [(A, *c) for f, A, c in comps(q, 400) if (f & near).any()]
+    o = a > .5; info["iou"] = round(float((o & b0).sum() / max((o | b0).sum(), 1)), 3); q = cv2.morphologyEx((dko & (a < .25)).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); near = cv2.dilate(o.astype(np.uint8), ELL(2)) > 0; info["limb"] = [(A, *c) for f, A, c in comps(q, 400) if (f & near).any()]
     ev = class_evidence(L, z, cb, X, Y, T, zone, hz); return dict(a=a, gear=classes(L, a, T, zone, ws, ev), ev=ev, matte=m, sam=sam, stick=T, zone=zone & ~keep, ring=ring, W=W, dark=dk, info=info, state=state)
+
+
+def seam(a, L, zone, P):
+    """narrow dark gaps between his arm or hand and the stick (up to ~20 px, both sides are he): their alpha from the brightness between black and water,
+    as the tube's own edge leaves them open"""
+    y = cv2.GaussianBlur(L[..., 0], (0, 0), .8); o = (a > .5).astype(np.uint8); q = (cv2.morphologyEx(o, cv2.MORPH_CLOSE, ELL(10)) > 0) & zone & (o == 0); k = np.clip((y - 4) / np.maximum(P - 4, 10), 0, 1); n, lab, st, _ = cv2.connectedComponentsWithStats((q & (k < .4)).astype(np.uint8))
+    m = np.isin(lab, 1 + np.flatnonzero(st[1:, 4] >= 40)) & (lab > 0); return np.where(cv2.dilate(m.astype(np.uint8), ELL(2)) > 0, TS.ss(.05, .9, 1 - k), 0).astype(np.float32) if m.any() else np.zeros_like(a)
+
+
+def seam_pass(k, n):
+    """the same on the stored alphas; prints the pictures it changed"""
+    o = []
+    for i in [i for i in PL.used() if i / PL.FPS < 15.6 and (OUT / f"{i:04d}.png").exists()][k::n]:
+        p = OUT / f"{i:04d}.png"; a = cv2.imread(str(p), 0).astype(np.float32) / 255
+        if a.max() < .5: continue
+        M, _, L = picture(i); z = MK.load(i); X, Y = src_xy(M); T, zone, _ = tube(i, z, X, Y, sc(M)); b = np.maximum(a, seam(a, L, zone, water(L, cv2.dilate((a > .1).astype(np.uint8), ELL(12)) == 0)[..., 0])); c = int((b - a > .15).sum())
+        if c >= 40: write(p, u8(b)); o.append((i, c))
+    print(f"[seam{k}]", o, flush=True)
+
+
+def settle(i, U, mn=120):
+    """last look over time: a patch that is his (or water) in this picture alone while the pictures before and after and the median of six agree on the opposite.
+    Only that yes / no comes from them, and only where the picture itself still shows the same thing there (colour); the outline is aligned with this picture.
+    Not for the stick (a fitted tube) and the whip (the flow does not hold there). -> (alpha, [(what, px, x, y, colour difference)])"""
+    w, h = OW // 2, OH // 2; X, Y = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32)); k = U.index(i); half = lambda j: cv2.resize(cv2.imread(str(OUT / f"{j:04d}.png"), 0), (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255; y = lambda j: cv2.imread(str(OUT / f"{j:04d}_y.png"), 0); yi = y(i); V = {}; fl = {}
+    for s in (-1, 1):
+        for n in (1, 2, 3):
+            j = U[k + s * n] if 0 <= k + s * n < len(U) else None
+            if j is None or abs(j - i) > 14 or y(j) is None: break
+            f = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(yi, y(j), None); V[s * n] = cv2.remap(half(j), X + f[..., 0], Y + f[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE); fl[s * n] = (j, X + f[..., 0], Y + f[..., 1])
+    if yi is None or -1 not in V or 1 not in V: return None, []
+    a = half(i); m = np.median(list(V.values()), 0); lo, hi = np.minimum(V[-1], V[1]), np.maximum(V[-1], V[1]); A = None; log = []; C = {}
+    def colour(z):
+        """how far the colours of this patch are from those of the same place in the picture before and after (the larger one)"""
+        if not C:
+            lab_ = lambda j: cv2.GaussianBlur(TS.lab(cv2.resize(picture(j)[1], (w, h), interpolation=cv2.INTER_AREA)), (0, 0), 1.); C[0] = lab_(i)
+            for n in (-1, 1): j, u, v = fl[n]; C[n] = cv2.remap(lab_(j), u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(1e3,) * 3)
+            M = cam(i); C["tube"] = cv2.dilate((cv2.resize(tube(i, MK.load(i), *src_xy(M), sc(M))[0], (w, h), interpolation=cv2.INTER_AREA) > .02).astype(np.uint8), ELL(5)) > 0
+        return 1e3 if C["tube"][z].mean() > .3 else max(float(np.median(np.linalg.norm(C[0] - C[n], axis=2)[z])) for n in (-1, 1))
+    for what, q in (("extra", (a > .6) & (m < .4) & (hi < .4)), ("missing", (a < .4) & (m > .6) & (lo > .6))):
+        n, lab, st, ce = cv2.connectedComponentsWithStats(cv2.morphologyEx(q.astype(np.uint8), cv2.MORPH_OPEN, ELL(1))); cd = {j: colour(lab == j) for j in range(1, n) if 4 * st[j, 4] >= mn}; keep = [j for j in cd if cd[j] < 7]
+        if not keep: continue
+        A = cv2.imread(str(OUT / f"{i:04d}.png"), 0).astype(np.float32) / 255 if A is None else A; side = (m < .5) if what == "extra" else (m > .5); z = cv2.morphologyEx(np.isin(lab, keep).astype(np.uint8), cv2.MORPH_DILATE, ELL(5)) * side; z = cv2.resize(z.astype(np.float32), (OW, OH), interpolation=cv2.INTER_LINEAR); log += [(what, int(4 * st[j, 4]), int(2 * ce[j, 0]), int(2 * ce[j, 1]), round(cd[j], 1)) for j in keep]
+        if what == "extra": A = A * (1 - cv2.GaussianBlur(z, (0, 0), 1.2))
+        else: g = picture(i)[2][..., 0] / 100; A = np.maximum(A, np.clip(1.06 * guided_filter(g, np.maximum(A, z), 3, 1.5e-4) - .02, 0, 1) * cv2.dilate(z, ELL(3)))
+    return A, log
+
+
+def settle_pass(k, n):
+    """all pictures, twice at most would change nothing more: reads the alphas as they are, writes the changed ones as NNNN_new.png; --settled puts them in place"""
+    U = [i for i in PL.used() if i / PL.FPS < PL.GONE + .1 and (OUT / f"{i:04d}_y.png").exists()]; R = []
+    for i in [i for i in U if i / PL.FPS < 19.3][k::n]:
+        A, log = settle(i, U)
+        if log: write(OUT / f"{i:04d}_new.png", u8(A)); R.append((i, log))
+    json.dump(R, open(WORK / f"settle_{k}.json", "w")); print(f"[settle{k}]", R, flush=True)
+
+
+def settled():
+    """puts the settled alphas in place and redoes their gear / skin map"""
+    fr = []
+    for f in sorted(OUT.glob("*_new.png")):
+        i = int(f.name[:4]); p = OUT / f"{i:04d}.png"; f.replace(p); M, _, L = picture(i); near = cv2.resize(cv2.imread(str(OUT / f"{i:04d}_n.png"), 0), (OW, OH), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255 * 1.6 - .8; write(OUT / f"{i:04d}_g.png", u8(reclass(i, L, M, cv2.imread(str(p), 0).astype(np.float32) / 255, near))); fr.append(i)
+    print("settled", ",".join(map(str, fr)), flush=True)
+
+
+_eye = {}
+
+
+def by_eye(i, kind, p, A):
+    """True (him) / False (water) for a region settled by eye on the contact sheet (work/override.json), else None"""
+    if not _eye: f = WORK / "override.json"; _eye.update(json.loads(f.read_text()) if f.exists() else {}); _eye["-"] = []
+    o = [(np.hypot(p[0] - x, p[1] - y), v) for limb, x, y, v in _eye.get(str(i), []) if limb == (kind in ("lit", "dark")) and np.hypot(p[0] - x, p[1] - y) < max(12, .3 * A ** .5)]; return bool(min(o)[1]) if o else None
+
+
+def one_body(z):
+    """the diver with his stick in SAM's own crop, which is wider than the picture: parts of him that leave the picture and come back belong to it"""
+    b = cv2.morphologyEx(np.maximum(MK.combine(z), z[f"p{MK.STK}"].astype(np.float32) / 255 if max(z[f"s{MK.STK}"].tolist(), default=0) >= .3 else 0).__gt__(.5).astype(np.uint8), cv2.MORPH_CLOSE, ELL(1)); n, lab, st, _ = cv2.connectedComponentsWithStats(b); return (lab == 1 + int(st[1:, 4].argmax())).astype(np.float32) if n > 1 else b.astype(np.float32)
 
 
 def arm_in_front(body, T, zone):
@@ -161,19 +245,25 @@ def near_hull(b, r0, r1, s=4):
     z = np.zeros_like(q); cv2.fillConvexPoly(z, cv2.convexHull(p), 1); d = cv2.distanceTransform(1 - z, cv2.DIST_L2, 5) * s; return cv2.resize(1 - TS.ss(r0, r1, d), (OW, OH), interpolation=cv2.INTER_LINEAR)
 
 
-def decide(i, U, span=.13):
+def decide(i, U, span=.13, far=.4):
     """(decisions about the doubtful regions, class evidence) of picture i, steadied with the evidence at the same place (optical flow) in the pictures
-    within `span` seconds. Shapes always come from the picture itself, only the yes / no is shared"""
+    within `span` seconds (classes: `far`, as long as he hardly moves). Shapes always come from the picture itself, only the yes / no is shared"""
     him = lambda c: float(np.clip(c[4], -3, 3)) * (1 if c[0] in ("lit", "dark") else -1)                                                    # evidence that the region is he
     rd = lambda j: (cv2.imread(str(OUT / f"{j:04d}_c.png"), 0), cv2.imread(str(OUT / f"{j:04d}_y.png"), 0), json.loads((OUT / f"{j:04d}.json").read_text()).get("cand", []), cv2.imread(str(OUT / f"{j:04d}_e.png"), 0))
     S, y, C, E = rd(i); num = np.array([1.5 * him(c) for c in C]); den = np.full(len(C), 1.5); X, Y = np.meshgrid(np.arange(OW // 2, dtype=np.float32), np.arange(OH // 2, dtype=np.float32)); idx = [S == 2 + k for k in range(len(C))]; q4 = lambda v: v[::2, ::2]; en = E.astype(np.float32); ew = np.ones_like(en); yb = cv2.GaussianBlur(y.astype(np.float32), (0, 0), 2)
-    for j in U:
-        if j == i or abs(j - i) / PL.FPS > span or not (OUT / f"{j:04d}_c.png").exists(): continue
+    J = [j for j in U if j != i and abs(j - i) / PL.FPS <= far and (OUT / f"{j:04d}_c.png").exists()]; last = {}; body = q4(y) < 90
+    for j in sorted(J, key=lambda j: abs(j - i)):
+        dt = abs(j - i) / PL.FPS; s = j > i
+        if dt > span and dt - last.get(s, 0) < .045: continue
+        last[s] = dt
         Sj, yj, Cj, Ej = rd(j); f = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(y, yj, None); mx, my = X + f[..., 0], Y + f[..., 1]; T = cv2.remap(Sj, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE); lut = np.zeros(256); lut[:2] = -2.5, 2.; lut[2:2 + len(Cj)] = [him(c) for c in Cj[:254]]; w = 1 - abs(j - i) / PL.FPS / (span + .02)
-        same = np.exp(-(cv2.remap(cv2.GaussianBlur(yj.astype(np.float32), (0, 0), 2), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) - yb) ** 2 / 2 / 9 ** 2); we = w * q4(same); en += we * cv2.remap(Ej, (q4(mx) - .5) / 2, (q4(my) - .5) / 2, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE); ew += we
-        for n, q in enumerate(idx):
-            if q.any(): num[n] += w * float(lut[T[q]].mean()); den[n] += w
-    return [(c[0], c[1], c[2], c[3], round(float(TS.ss(-.5, .5, np.float64(e if c[0] in ("lit", "dark") else -e))), 3)) for c, e in zip(C, num / den)], en / ew
+        same = np.exp(-(cv2.remap(cv2.GaussianBlur(yj.astype(np.float32), (0, 0), 2), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) - yb) ** 2 / 2 / 9 ** 2); v = float(np.median(np.hypot(q4(f[..., 0]), q4(f[..., 1]))[body])) if body.any() else 0.; we = np.exp(-.5 * (dt / .16) ** 2 - .5 * (v / 20) ** 2) * q4(same); en += we * cv2.remap(Ej, (q4(mx) - .5) / 2, (q4(my) - .5) / 2, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE); ew += we
+        for n, q in enumerate(idx if dt <= span else []):
+            if q.any(): ws = w * same[q].mean(); num[n] += ws * float(np.average(lut[T[q]], weights=same[q] + 1e-6)); den[n] += ws
+    ev = num / den
+    for k, c in enumerate(C):
+        v = by_eye(i, c[0], c[1:3], c[3]); ev[k] = ev[k] if v is None else 3. if v else -3.
+    return [(c[0], c[1], c[2], c[3], round(float(TS.ss(-.5, .5, np.float64(e if c[0] in ("lit", "dark") else -e))), 3)) for c, e in zip(C, ev)], en / ew
 
 
 def trail(a, L, F, far=75):
@@ -224,7 +314,10 @@ u8 = lambda v: (np.clip(v, 0, 1) * 255 + .5).astype(np.uint8)
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--frames"); ap.add_argument("--decide", action="store_true", help="after the first pass: hole weights and class evidence from the neighbourhood -> NNNN_h.json, NNNN_n.png"); ap.add_argument("--second", action="store_true", help="redo the holes that changed and all class maps"); a = ap.parse_args(); cv2.setNumThreads(1); OUT.mkdir(exist_ok=True); U = [i for i in PL.used() if i / PL.FPS < PL.GONE + .1]; fr = [int(v) for v in a.frames.split(",")] if a.frames else U; t0 = time.time(); fr = fr[a.k::a.n]; redo = 0
+    ap = argparse.ArgumentParser(); ap.add_argument("k", type=int); ap.add_argument("n", type=int); ap.add_argument("--frames"); ap.add_argument("--decide", action="store_true", help="after the first pass: hole weights and class evidence from the neighbourhood -> NNNN_h.json, NNNN_n.png"); ap.add_argument("--seam", action="store_true"); ap.add_argument("--settle", action="store_true"); ap.add_argument("--settled", action="store_true"); ap.add_argument("--second", action="store_true", help="redo the holes that changed and all class maps"); a = ap.parse_args(); cv2.setNumThreads(1); OUT.mkdir(exist_ok=True); U = [i for i in PL.used() if i / PL.FPS < PL.GONE + .1]; fr = [int(v) for v in a.frames.split(",")] if a.frames else U; t0 = time.time(); fr = fr[a.k::a.n]; redo = 0
+    if a.seam: seam_pass(a.k, a.n); sys.exit()
+    if a.settle: settle_pass(a.k, a.n); sys.exit()
+    if a.settled: settled(); sys.exit()
     for c, i in enumerate(fr):
         F = lambda x: OUT / f"{i:04d}{x}"; p = F(".png")
         if a.decide:

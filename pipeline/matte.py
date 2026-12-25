@@ -28,6 +28,13 @@ def body_box(i, z=None):
     ys, xs = np.nonzero(m); return [cb[0] + xs.min() * sx, cb[1] + ys.min() * sy, cb[0] + (xs.max() + 1) * sx, cb[1] + (ys.max() + 1) * sy], (s or {}).get("ring")
 
 
+def cam_box(i, b):
+    """x-range the crop has to keep: "elbow to watch". In the close-up (from t 17.3) the snorkel sticks out at the top and is not counted"""
+    if i / F < 17.3: return b
+    z = MK.load(i); cb = z["cb"].astype(float); P = MK.parts288(z); m = np.median(np.stack([z[k] for k in ("det", "ref", "un")]).astype(np.float32), 0) > 127; m |= np.maximum(P["skin"][0], P["bracelet"][0]) > .5; m &= np.maximum(P["snorkel"][0], P["snorkel mask"][0]) < .3; m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((4, 4), np.uint8)); f = WORK / "stick" / f"{i:04d}.json"; ring = json.loads(f.read_text())["ring"] if f.exists() else 1900.
+    m[cb[1] + (np.arange(288) + .5) * (cb[3] - cb[1]) / 288 > ring - 10] = 0; m = MK.clean(m.astype(np.float32)) > .5; xs = np.flatnonzero(m.sum(0) > 2); sx = (cb[2] - cb[0]) / 288; return [cb[0] + xs[0] * sx, b[1], cb[0] + (xs[-1] + 1) * sx, b[3]] if len(xs) else b
+
+
 def region(b, ring):
     """what the network must see: body + grip, from the top edge of the source"""
     w = b[2] - b[0]; m = .07 * w + 30; return [max(b[0] - m, 0), 0., min(b[2] + m, PL.FW), min(max(b[3] + 90, (ring or b[3]) + 230), PL.FH)]
@@ -49,7 +56,7 @@ def plan(seg=None):
     for i in U:
         b, g = body_box(i)
         if b is not None: B[i], ring[i] = b, g
-    fr = sorted(B); Q = {i: quality(i) for i in fr}; seg or json.dump({str(i): B[i] for i in fr}, open(WORK / "boxes.json", "w")); R = np.array([region(B[i], ring[i]) for i in fr]); sm = R.copy()
+    fr = sorted(B); Q = {i: quality(i) for i in fr}; seg or json.dump({str(i): cam_box(i, B[i]) for i in fr}, open(WORK / "boxes.json", "w")); R = np.array([region(B[i], ring[i]) for i in fr]); sm = R.copy()
     for a, b in ((0, .7), (.7, 16.3), (16.3, 17.45), (17.45, 19.4), (19.4, 20.4)):                           # smooth inside a stretch, never cutting him
         j = np.flatnonzero((np.array(fr) / F >= a) & (np.array(fr) / F < b))
         if len(j) > 3: sm[j, 0] = np.minimum(gaussian_filter1d(-maximum_filter1d(-R[j, 0], 5), 2, mode="nearest"), R[j, 0]); sm[j, 2] = np.maximum(gaussian_filter1d(maximum_filter1d(R[j, 2], 5), 2, mode="nearest"), R[j, 2]); sm[j, 3] = np.maximum(gaussian_filter1d(maximum_filter1d(R[j, 3], 5), 2, mode="nearest"), R[j, 3])

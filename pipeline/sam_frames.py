@@ -135,7 +135,7 @@ def water_like(c, prob, bright=.62):
     return L, P, np.linalg.norm((L - P) * np.array([1, 1, 1.], np.float32), axis=2)
 
 
-JOIN = dict(zip(PARTS, (.45, .45, .5, .45, .35, .45, .25, .4)))                    # score from which a part counts as him (the person mask often leaves out head, watch and fins)
+JOIN = dict(zip(PARTS, (.45, .45, .5, .36, .3, .45, .25, .4)))                    # score from which a part counts as him (the person mask often leaves out head, watch and fins)
 
 
 def union(prob, pt, thr=.5, gap=5):
@@ -189,11 +189,12 @@ def run_words(S, thr=(.2, .2, .2, .25, .25)):
     o["p5"] = (h * 255 + .5).astype(np.uint8); return o
 
 
-def run_frame(S, i, b, known=False):
-    """b = expected diver box without the stick (source px). The crop is enlarged and rerun once if the mask touches a side that is not the frame border."""
+def run_frame(S, i, b, known=False, clicks=None, margin=.15):
+    """b = expected diver box without the stick (source px). The crop is enlarged and rerun once if the mask touches a side that is not the frame border.
+    clicks = (points on him, points beside him) in source px for a picture that failed the QA (sam_fix.py)"""
     r = PL.roi(i); roi = load16(WORK / "roi" / f"{i:04d}.png"); t = i / PL.FPS; b = np.array(b, float); x, _, w, _ = PL.crop_guess(i)
     for att in range(2):
-        cb = crop_box(b, i, .15 if att == 0 else .3)
+        cb = crop_box(b, i, margin if att == 0 else max(.3, margin))
         if t >= BED_FROM: cb = (int(max(min(cb[0], x - 60), r[0])), cb[1], int(min(max(cb[2], x + w + 60), r[2])), cb[3])                            # the seabed prompts share this backbone pass
         c = roi[cb[1] - r[1]:cb[3] - r[1], cb[0] - r[0]:cb[2] - r[0]]; S.image(view(c))
         nb = [float(np.clip(v, 0, 1)) for v in ((b[0] - cb[0]) / (cb[2] - cb[0]), (b[1] - cb[1]) / (cb[3] - cb[1]), (b[2] - cb[0]) / (cb[2] - cb[0]), (b[3] - cb[1]) / (cb[3] - cb[1]))]
@@ -211,10 +212,14 @@ def run_frame(S, i, b, known=False):
     if max(pt["selfie stick"][1], default=0) < .4:
         q = S.parts(S.text_pole, ["pole"])["pole"]
         if max(q[1], default=0) > max(pt["selfie stick"][1], default=0): pt["selfie stick"] = q
-    p = sig(lg); un = union(p, pt); st = pt["selfie stick"][0]; body = un & ~((st > .5) & (p < .5)); neg = neg_points(c, un, st, i, bed); lr, iou, obj = S.refine(lg, core_points(body.astype(np.float32), 4), neg)
+    on, off = [[((x - cb[0]) / (cb[2] - cb[0]), (y - cb[1]) / (cb[3] - cb[1])) for x, y in q if cb[0] < x < cb[2] and cb[1] < y < cb[3]] for q in clicks or ([], [])]
+    for k, (m, sc_) in list(pt.items()):                                                                                                         # a part that claims a spot beside him answers again
+        q = [c_ for c_ in off if m[int(c_[1] * 288), int(c_[0] * 288)] > .4]
+        if q and max(sc_, default=0) >= JOIN[k]: pt[k] = (np.minimum(m, sig(S.refine(np.log(np.clip(m, 1e-4, 1 - 1e-4) / np.clip(1 - m, 1e-4, 1)), core_points(m, 2), q)[0])), sc_)
+    p = sig(lg); un = union(p, pt); st = pt["selfie stick"][0]; body = un & ~((st > .5) & (p < .5)); neg = neg_points(c, un, st, i, bed) + off; lr, iou, obj = S.refine(lg, core_points(body.astype(np.float32), 4) + on, neg)
     out.update(det=(p * 255 + .5).astype(np.uint8), ref=(sig(lr) * 255 + .5).astype(np.uint8), iou=iou, neg=np.array(neg, np.float32).reshape(-1, 2))
     for k, name in enumerate(PARTS): out[f"p{k}"] = (pt[name][0] * 255 + .5).astype(np.uint8); out[f"s{k}"] = np.array(pt[name][1], np.float32)
-    u = np.where(body, np.maximum(p, .9), np.minimum(p, .45)); lost = cv2.morphologyEx((body & (sig(lr) < .5)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(np.float32); pos = core_points(body.astype(np.float32)) + core_points(lost, 3)
+    u = np.where(body, np.maximum(p, .9), np.minimum(p, .45)); lost = cv2.morphologyEx((body & (sig(lr) < .5)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(np.float32); pos = core_points(body.astype(np.float32)) + core_points(lost, 3) + on
     lu, iu, _ = S.refine(np.log(np.clip(u, 1e-4, 1 - 1e-4) / np.clip(1 - u, 1e-4, 1)), pos, neg); out.update(un=(sig(lu) * 255 + .5).astype(np.uint8), iou_un=iu); return out
 
 

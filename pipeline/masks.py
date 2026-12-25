@@ -26,6 +26,10 @@ def load(i, span=.14):
     it does not come and go; the mask stays the picture's own"""
     z = np.load(WORK / "sam" / f"{i:04d}.npz"); o = {k: z[k] for k in z.files}; f = FIX / f"{i:04d}_parts.npz"
     if f.exists(): q = np.load(f); o.update({k: q[k] for k in q.files})                      # re-prompted parts of this very picture
+    if "det" in o:                                              # an answer that caught only a piece of him while the other two agree does not vote
+        io = lambda a, b: float(((o[a] > 127) & (o[b] > 127)).sum() / max(((o[a] > 127) | (o[b] > 127)).sum(), 1))
+        for a, b, c in (("det", "ref", "un"), ("ref", "det", "un"), ("un", "det", "ref")):
+            if io(b, c) > .82 and max(io(a, b), io(a, c)) < .7: o[a] = np.minimum(o[b], o[c]); break
     if not _SC: _SC.update(scores())
     nb = np.array([_SC[j] for j in range(i - int(span * PL.FPS), i + int(span * PL.FPS) + 1) if j in _SC])
     for k in range(len(PARTS)):
@@ -95,10 +99,12 @@ def stick_fit(i, z=None):
     if z1.sum() < 12: return None
     kb = np.flatnonzero(z1)[int(ws[z1].argmax())] if ws[z1].argmax() < z1.sum() - 2 else np.flatnonzero(z1)[int(np.argmax(ws[z1] - np.linspace(ws[z1][0], ws[z1][-1], z1.sum())))]; z2 = (h > h[kb]) & (h < h[kb] + 420); ring = float(YY[np.flatnonzero(z2)[int(ws[z2].argmin())]]) if z2.any() else float(YY[kb])
     tl, tr = (YY > ring + 40) & okL, (YY > ring + 40) & okR
-    if tl.sum() < 12 or tr.sum() < 12: return None
-    pl, el, _ = _line(YY[tl], X0[tl]); pr, er, _ = _line(YY[tr], X1[tr]); lum = TS.lab(load16(WORK / "roi" / f"{i:04d}.png"))[..., 0]; g = cv2.GaussianBlur(lum, (0, 0), 1.2); out = dict(ring=float(ring), top=float(YY.min()), score=float(sc), mask=[float(el), float(er)]); bins = np.arange(ring + 60, PL.FH - 20, 45.)
+    if max(tl.sum(), tr.sum()) < 12: return None
+    (pl, el, _), (pr, er, _) = [_line(YY[m], X[m]) if m.sum() >= 12 else (None, 99., 0.) for m, X in ((tl, X0), (tr, X1))]; one = [pl is not None, pr is not None]; gap = np.array([np.median(wd[okL & okR][-12:]) if (okL & okR).any() else 250., 0.]); pl = pr - gap if pl is None else pl; pr = pl + gap if pr is None else pr        # one edge outside the crop: a parallel for now, stick_join gives it the width of its neighbours
+    lum = TS.lab(load16(WORK / "roi" / f"{i:04d}.png"))[..., 0]; g = cv2.GaussianBlur(lum, (0, 0), 1.2); out = dict(ring=float(ring), top=float(YY.min()), score=float(sc), mask=[float(el), float(er)]); bins = np.arange(ring + 60, PL.FH - 20, 45.)
     for nm, p, s in (("left", pl, -1), ("right", pr, 1)):
-        C = []
+        C = []; out[nm] = [float(p[0]), float(p[1]), 0.]; out["w_" + nm] = [6., 0.]
+        if not one[s > 0]: continue
         for y0 in bins:                                        # one averaged profile across the edge per ~90 rows
             yy = np.arange(y0 - 40, min(y0 + 44, PL.FH - 2), 6.); xx = p[0] + p[1] * yy; mx = (xx[:, None] + s * _OFF[None]).astype(np.float32); ok = ((mx > r[0] + 2) & (mx < r[2] - 3)).all(0)
             if ok[: np.searchsorted(_OFF, 26)].sum() < 30: continue
@@ -119,21 +125,26 @@ def stick_join(span=.16):
     """the stick is rigid: its width (and the blur of its edges, and the ring) changes slowly. Where the profile fit of one edge failed or jumps, that edge is
     rebuilt from the other one and the width measured in the pictures around; edges that were measured stay as they are"""
     S = {int(p.stem): json.loads(p.read_text()) for p in sorted((WORK / "stick").glob("[0-9]*.json"))}; S = {i: s.get("raw", s) for i, s in S.items()}; I = np.array(sorted(S)); t = I / PL.FPS; G = np.array([60, 200, 400, 700, 1000, 1400.]); n = len(I); fix = 0
-    ring = np.array([S[i]["ring"] for i in I]); med = lambda v, w, k: (lambda o: v[o][np.searchsorted(np.cumsum(w[o]), .5 * w.sum())])(np.argsort(v)); rs = np.array([np.average(ring, weights=np.exp(-.5 * ((t - t[k]) / .035) ** 2) * (np.abs(ring - np.median(ring[np.abs(t - t[k]) < .1])) < 30)) for k in range(n)])
+    ring = np.array([S[i]["ring"] for i in I]); med = lambda v, w, k: (lambda o: v[o][np.searchsorted(np.cumsum(w[o]), .5 * w.sum())])(np.argsort(v)); av = lambda w, k: np.average(ring, weights=w) if w[k] > 0 else ring[k]; rs = np.array([av(np.exp(-.5 * ((t - t[k]) / .035) ** 2) * (np.abs(ring - np.median(ring[np.abs(t - t[k]) < .1])) < 30), k) for k in range(n)])
     Y = np.minimum(rs[:, None] + G, PL.FH - 1); xl = np.array([edge_x(S[i], "left", y) for i, y in zip(I, Y)]); xr = np.array([edge_x(S[i], "right", y) for i, y in zip(I, Y)]); wd = xr - xl
     ok = {e: np.array([[("res_" + e) in S[i] and S[i]["y_" + e][0] - 150 < v < S[i]["y_" + e][1] + 150 for v in y] for i, y in zip(I, Y)]) for e in ("left", "right")}; both = ok["left"] & ok["right"]; bw = {e: np.array([[blur_w(S[i], e, v) if o else np.nan for v, o in zip(y, q)] for i, y, q in zip(I, Y, ok[e])]) for e in ok}
+    Hc = Y - rs[:, None]
     for k, i in enumerate(I):
         s = dict(S[i]); xs = {"left": xl[k].copy(), "right": xr[k].copy()}; ch = 0; ws = {}
+        for sp in (.4, 1.5, 9.):                               # the camera sits on the stick, so its width is a straight line over the distance from the ring, the same through the whole clip
+            q = both & (np.abs(t - t[k]) < sp)[:, None]
+            if q.any(1).sum() >= 6 and np.ptp(Hc[q]) > 300: break
+        h, v = Hc[q] / 1000, wd[q]; w0 = np.exp(-.5 * (np.repeat((t - t[k])[:, None], len(G), 1)[q] / (.4 * sp)) ** 2); w = w0.copy(); X = np.stack([np.ones_like(h), h], 1)
+        for _ in range(8): r = np.sqrt(w); f = np.linalg.lstsq(X * r[:, None], v * r, rcond=None)[0]; d = np.abs(X @ f - v); w = w0 * np.clip(1 - (d / 45.) ** 2, 0, 1) ** 2
+        W = f[0] + f[1] * Hc[k] / 1000; o = {e: ok[e][k].copy() for e in ok}; off = wd[k] - W; far = o["left"] & o["right"] & (np.abs(off) > 22)
+        if far.any(): span = {e: float(np.ptp(S[i].get("y_" + e, [0, 1]))) for e in ok}; a, b = sorted(ok, key=span.get); o[a if span[a] < .75 * span[b] else max(ok, key=lambda e: S[i].get("res_" + e, 9))][far] = False                     # they contradict each other: the one measured over the shorter stretch goes
+        good = o["left"] & o["right"]
         for c in range(len(G)):
-            for sp in (span, .5, 2.):
-                q = both[:, c] & (np.abs(t - t[k]) < sp)
-                if q.sum() >= 5: break
-            if not q.any(): continue
-            w = np.exp(-.5 * ((t[q] - t[k]) / (.4 * sp)) ** 2) + 1e-6; W = float(med(wd[q, c], w, k)); bad = {e: not ok[e][k, c] for e in ok}
-            if not any(bad.values()) and abs(wd[k, c] - W) > 14: bad["right" if S[i].get("res_right", 9) > S[i].get("res_left", 9) else "left"] = True
-            if bad["right"] and not bad["left"]: xs["right"][c] = xl[k, c] + W; ch = 1
-            elif bad["left"] and not bad["right"]: xs["left"][c] = xr[k, c] - W; ch = 1
-            elif bad["left"] and bad["right"]: m = (xl[k, c] + xr[k, c]) / 2; xs["left"][c], xs["right"][c] = m - W / 2, m + W / 2; ch = 1
+            if good[c]: continue
+            z = np.flatnonzero(good); near = z[np.abs(z - c).argmin()] if len(z) else None; Wc = W[c] + (0 if near is None else off[near] * np.exp(-abs(Hc[k, c] - Hc[k, near]) / 500)); ch = 1
+            if o["left"][c]: xs["right"][c] = xl[k, c] + Wc
+            elif o["right"][c]: xs["left"][c] = xr[k, c] - Wc
+            else: m = (xl[k, c] + xr[k, c]) / 2; xs["left"][c], xs["right"][c] = m - Wc / 2, m + Wc / 2
         for e in ok:
             z = (Y[k] - rs[k]) / 1000.; p = np.polyfit(z, xs[e], 2); a2 = p[0] / 1e6; s[e] = [float(p[2] - p[1] * rs[k] / 1000 + a2 * rs[k] ** 2), float(p[1] / 1000 - 2 * a2 * rs[k]), float(a2)]; B = []
             for c in range(len(G)): q = ~np.isnan(bw[e][:, c]) & (np.abs(t - t[k]) < .5); B.append(np.nan if q.sum() < 3 else float(med(bw[e][q, c], np.exp(-.5 * ((t[q] - t[k]) / .1) ** 2) + 1e-6, k)))

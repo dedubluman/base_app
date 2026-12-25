@@ -8,7 +8,7 @@ import numpy as np, cv2
 from multiprocessing import Pool
 from .common import *
 from . import plan as PL, alpha916 as AL
-SEC = [(0., .7), (2.9, 4.2), (13.8, 16.3), (16.3, 17.7), (17.7, 19.2), (25.7, 26.8)]; OW, OH = AL.OW, AL.OH; CROP, OUT = WORK / "crop", WORK / "out"
+SEC = [(0., .7), (2.9, 4.2), (13.8, 16.3), (16.3, 17.7), (17.7, 19.2), (25.7, 26.8)]; OW, OH = AL.OW, AL.OH; CROP, OUT = WORK / "crop_s", WORK / "out"
 
 
 def ssim_map(a, b):

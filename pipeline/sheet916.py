@@ -1,6 +1,7 @@
 """Contact sheets.   python -m pipeline.sheet916 --mask 15,91,.. out.jpg     brightened source, 1 px outline of the final alpha, stick and gear borders
                      python -m pipeline.sheet916 --look 15,91,.. out.jpg     A, B, C beside the graded photos seen through the same crop, then the others
-                     python -m pipeline.sheet916 --final 12 out.jpg          frames of the finished mp4"""
+                     python -m pipeline.sheet916 --doubt 30 out.jpg          the biggest doubtful regions of the masks (limb or water?), one tile each
+                     python -m pipeline.sheet916 --final .15,.55,.. out.jpg  12 frames of the finished mp4 at these source times + the photos"""
 import argparse, json, subprocess
 import numpy as np, cv2
 from .common import *
@@ -36,17 +37,56 @@ def look(frames, out, d, zoom=()):
     top = np.hstack(top); h = int(round(top.shape[1] / len(frames) * OH / OW)); low = np.hstack([tag(fit(u8(g(i)), h), f"t{i / PL.FPS:.2f}") for i in frames]); z = [tag(cv2.resize(u8(g(int(i)))[int(y):int(y) + 648, int(x):int(x) + 486], (324, 432), interpolation=cv2.INTER_AREA), f"t{int(i) / PL.FPS:.2f}") for i, x, y in zoom]; rows = [top, low] + [np.hstack(z[k:k + 6]) for k in range(0, len(z), 6)]; W = max(r.shape[1] for r in rows); s = np.vstack([np.pad(a, ((0, 4), (0, W - a.shape[1]), (0, 0))) for a in rows]); cv2.imwrite(out, s[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 92]); print(out, s.shape)
 
 
+def doubts():
+    """doubtful regions (alpha916: lit / dark limbs, holes, gaps) followed over the pictures: [{limb, m: [(picture, x, y, area, score, weight)], ...}],
+    the most visible first (area x time on screen; undecided or flipping ones count four times)"""
+    dur = {}
+    for o in PL.tm()["out"]:
+        a, b, f = o["s"][0]; dur[a] = dur.get(a, 0) + 1 - f; dur[b] = dur.get(b, 0) + f
+    C = []; live = []
+    for i in PL.used():
+        f = AL.OUT / f"{i:04d}.json"; Q = json.loads(f.read_text()).get("cand", []) if f.exists() else []; live = [c for c in live if i - c["m"][-1][0] <= 9]
+        for kind, x, y, A, sc_, w in Q:
+            limb = kind in ("lit", "dark"); n = [c for c in live if c["limb"] == limb and c["m"][-1][0] < i and np.hypot(c["m"][-1][1] - x, c["m"][-1][2] - y) < 26 + 3 * (i - c["m"][-1][0]) and .2 < A / c["m"][-1][3] < 5]
+            c = min(n, key=lambda c: np.hypot(c["m"][-1][1] - x, c["m"][-1][2] - y)) if n else None
+            if c is None: c = dict(limb=limb, m=[]); C.append(c); live.append(c)
+            c["m"].append((i, x, y, A, sc_, w if limb else 1 - w))                                    # weight here = belongs to him
+    for c in C: w = np.array([q[5] for q in c["m"]]); c["flips"] = int((np.diff(w > .5) != 0).sum()); c["him"] = float(w.mean()); c["rank"] = sum(q[3] * dur.get(q[0], 1) for q in c["m"]) * (4 if c["flips"] or .1 < c["him"] < .9 else 1)
+    return sorted(C, key=lambda c: -c["rank"])
+
+
+def doubt(n, out, frames=(), win=(270, 330)):
+    T = []; D = [c for c in doubts() if c["flips"] or .03 < c["him"] < .97 or np.median([abs(q[4]) for q in c["m"]]) < 1.5]; (WORK / "doubts.json").write_text(json.dumps(D[:4 * n]))
+    for k, c in enumerate(D[:n]):
+        i, x, y, A, sc_, w = max(c["m"], key=lambda q: q[3] * (1.2 - abs(q[0] - np.mean([v[0] for v in c["m"]])) / 60)); x0 = int(np.clip(x - win[0] // 2, 0, OW - win[0])); y0 = int(np.clip(y - win[1] // 2, 0, OH - win[1])); im = mask_tile(i, (x0, y0, x0 + win[0], y0 + win[1]), win); cv2.drawMarker(im, (x - x0, y - y0), (0, 255, 255), cv2.MARKER_CROSS, 9, 1)
+        a, b = c["m"][0][0] / PL.FPS, c["m"][-1][0] / PL.FPS; print(k, "limb" if c["limb"] else "hole", f"t{a:.2f}-{b:.2f} in {len(c['m'])} pictures, at", (x, y), "area", A, f"score {sc_} belongs to him {c['him']:.2f} flips {c['flips']} | shown {i}"); cv2.putText(im, f"{k}: {'him' if c['him'] > .5 else 'water'}", (6, win[1] - 8), cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 0, 0), 3); cv2.putText(im, f"{k}: {'him' if c['him'] > .5 else 'water'}", (6, win[1] - 8), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 0), 1); T.append(im)
+    c = 7; T += [np.zeros_like(T[0])] * (-len(T) % c); w = c * win[0] // 10; O = [mask_tile(i, (0, 0, OW, OH), (w, int(w * 16 / 9))) for i in frames]; O += [np.zeros_like(O[0])] * (-len(O) % 10) if O else []; s = np.vstack([np.hstack(O[k:k + 10]) for k in range(0, len(O), 10)] + [np.hstack(T[k:k + c]) for k in range(0, len(T), c)]); cv2.imwrite(out, s[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 92]); print(out, s.shape)
+
+
+def override(spec):
+    """what I saw on the sheet: "3:him,7:water" -> work/override.json {picture: [[limb?, x, y, belongs to him]]}; alpha916 --decide follows it. Prints the pictures"""
+    D = json.loads((WORK / "doubts.json").read_text()); f = WORK / "override.json"; O = json.loads(f.read_text()) if f.exists() else {}
+    for q in spec.split(","):
+        k, v = q.split(":")
+        for i, x, y, *_ in D[int(k)]["m"]: O.setdefault(str(i), []).append([D[int(k)]["limb"], x, y, v == "him"])
+    f.write_text(json.dumps(O)); print(",".join(sorted(O, key=int)))
+
+
 def decoded(js):
     """frames of the finished mp4 as RGB uint8"""
     sel = "+".join(f"eq(n\\,{j})" for j in js); b = subprocess.run(["ffmpeg", "-v", "error", "-i", str(MP4), "-vf", f"select={sel},scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd+full_chroma_int", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout; return np.frombuffer(b, np.uint8).reshape(-1, OH, OW, 3)
 
 
-def final(n, out):
-    N = len(PL.tm()["out"]); js = sorted(set(np.linspace(.015 * N, .985 * N, n).astype(int).tolist())); T = [tag(fit(a, 620), f"{j / 30:.1f}s") for j, a in zip(js, decoded(js))]; s = np.vstack([np.hstack(T[k:k + 6]) for k in range(0, len(T), 6)]); cv2.imwrite(out, s[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 90]); print(out, s.shape)
+def final(ts, out, h=620):
+    """output frames at the given source times, four per row, each row closed by one graded photo (A, B, C) through the same camera"""
+    T = np.array([o["u"] / PL.FPS for o in PL.tm()["out"]]); js = [int(np.abs(T - t).argmin()) for t in ts]; D = dict(zip(sorted(set(js)), decoded(sorted(set(js))))); im = [tag(fit(D[j], h), f"{j / 30:.1f}s (t{T[j]:.2f})") for j in js]; ph = [tag(fit(u8(ref_crop(rk)), h), f"PHOTO {n}") for rk, n in ((1, "A"), (2, "B"), (3, "C"))]
+    s = np.vstack([np.hstack(im[4 * k:4 * k + 4] + [ph[k]]) for k in range(3)]); cv2.imwrite(out, s[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 94]); print(out, s.shape, js)
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--mask"); ap.add_argument("--zoom", default="", help="frame:x:y,.. 1.5x windows"); ap.add_argument("--look"); ap.add_argument("--final", type=int); ap.add_argument("--dir", default="crop"); ap.add_argument("out"); a = ap.parse_args()
+    ap = argparse.ArgumentParser(); ap.add_argument("--mask"); ap.add_argument("--zoom", default="", help="frame:x:y,.. 1.5x windows"); ap.add_argument("--look"); ap.add_argument("--final", help="12 source times"); ap.add_argument("--doubt", type=int); ap.add_argument("--override"); ap.add_argument("--frames", help="whole pictures on top of the --doubt sheet"); ap.add_argument("--dir", default="crop"); ap.add_argument("out", nargs="?"); a = ap.parse_args()
     if a.mask: mask([int(v) for v in a.mask.split(",")], a.out, [z.split(":") for z in a.zoom.split(",") if z])
     if a.look: look([int(v) for v in a.look.split(",")], a.out, a.dir, [z.split(":") for z in a.zoom.split(",") if z])
-    if a.final: final(a.final, a.out)
+    if a.doubt: doubt(a.doubt, a.out, [int(v) for v in a.frames.split(",")] if a.frames else ())
+    if a.override: override(a.override)
+    if a.final: final([float(v) for v in a.final.split(",")], a.out)

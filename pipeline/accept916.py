@@ -54,7 +54,7 @@ def margins():
     bad = [(i, round(t, 2), round(l, 1), round(r, 1), "source" if (l < 3 and sl) or (r < 3 and sr) else "") for i, t, l, r, sl, sr in R if min(l, r) < 3]; L = np.array([(r[1], r[2], r[3]) for r in R]); print(f"margins on {len(R)} pictures: below 3 %: {len(bad)}, of them at the border of the source {sum(b[4] == 'source' for b in bad)}", bad[:: max(len(bad) // 16, 1)])
     for a, b in ((0, .7), (.7, 2.5), (2.5, 6), (6, 13.8), (13.8, 16.3), (16.3, 17.4), (17.4, 19.35)):
         q = L[(L[:, 0] >= a) & (L[:, 0] < b)]
-        if len(q): print(f"   t {a}-{b}: smallest margin left {q[:, 1].min():.1f} %, right {q[:, 2].min():.1f} %")
+        if len(q): m = np.minimum(q[:, 1], q[:, 2]); fit = q[:, 1] + q[:, 2] >= 6; print(f"   t {a}-{b}: smallest margin left {q[:, 1].min():.1f} %, right {q[:, 2].min():.1f} % | {len(q)} pictures, in {int(fit.sum())} the prescribed width leaves 3 % on both sides: smallest margin there {m[fit].min() if fit.any() else np.nan:.2f} %, below 3 % in {int((m[fit] < 3).sum())}, below 2.5 % in {int((m[fit] < 2.5).sum())} | in the other {int((~fit).sum())} he is shifted off the centre by at most {np.abs(q[~fit, 1] - q[~fit, 2]).max() / 2 if (~fit).any() else 0:.1f} %")
 
 
 def clip(k, n):
