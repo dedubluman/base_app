@@ -111,11 +111,13 @@ def seabed_only(me, S, vis, q=8):
 
 
 def plate(i, raw):
-    r = PL.roi(i); js, c5, c10 = pick(i, r); me = EX.pull(raw[i], REG.grid(i, i), r, True); vis = ~here(i)[r[1] // 2:r[3] // 2, r[0] // 2:r[2] // 2]; S = []; cc = []
+    r = PL.roi(i); js, c5, c10 = pick(i, r); me = EX.pull(raw[i], REG.grid(i, i), r, True); vis = ~here(i)[r[1] // 2:r[3] // 2, r[0] // 2:r[2] // 2]; S = []; cc = []; C = []; from . import glow as GL; glow = GL.amount(i) > 0
     for j in js:
         P, c = refine(i, j, REG.grid(i, j), r); o = EX.pull(raw[j], P, r)
         if o is None or c < .35: continue
-        y, uv, ok, mc = o; ok = ok & (cv2.remap(here(j).astype(np.uint8), mc[..., 0], mc[..., 1], cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=1) == 0); S.append((y, tuple(uv), ok)); cc.append(c)
+        y, uv, ok, mc = o; far = lambda a: cv2.remap(a.astype(np.uint8), mc[..., 0], mc[..., 1], cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=1) == 0; ok = ok & far(here(j)); S.append((y, tuple(uv), ok)); cc.append(c); C.append(ok & far(GL.whole(j, HW, HH, force=True)) if glow else ok)
+    if glow:                                                      # sand lit by the white shorts counts neither for the level nor, where enough other frames show it, for the plate
+        vis &= ~GL.whole(i, HW, HH)[r[1] // 2:r[3] // 2, r[0] // 2:r[2] // 2]; many = np.sum(C, 0) >= KMIN; S = [(y, uv, np.where(many, c, ok)) for (y, uv, ok), c in zip(S, C)]
     vis = seabed_only((me[0], *me[1]), S, vis)
     for k, (y, uv, ok) in enumerate(S): y, u, v = match((me[0], *me[1]), (y, *uv), vis & ok, 80); S[k] = (y, (u, v), ok)
     Y, U, V, n = EX.robust(S, 1.2); nb = {j: raw[j] for j in range(max(0, i - 6), min(PL.NSRC, i + 7))}; Yb, Ub, Vb, _ = EX.seabed(i, nb, r, REG, lambda j: ~here(j)); Y, U, V = match((Yb, Ub, Vb), (Y, U, V), vis & (n >= KMIN), 22); save(WORK / "plate" / f"{i:04d}.npz", r, Y, U, V, n=np.minimum(n, 255).astype(np.uint8)); return len(S), c5, c10, float(np.median(cc)), float(np.std((Yb - Y)[::2, ::2][vis & (n >= KMIN)]))
@@ -126,7 +128,7 @@ def level(i, dst, gap=18):
     so the plate was up to 1.9 L* too dark there and the background beside him flickered by up to 7 L* after the grade (t 5.7-7.2)"""
     r, p, n = load("plate", i); rb, b, _ = load("bg", i); h, w = p[0].shape; a, c, d, e = max(r[0], rb[0]), max(r[1], rb[1]), min(r[2], rb[2]), min(r[3], rb[3]); B = [v.copy() for v in p]; have = np.zeros((h // 2, w // 2), bool)
     for k, q in ((0, 1), (1, 2), (2, 2)): B[k][(c - r[1]) // q:(e - r[1]) // q, (a - r[0]) // q:(d - r[0]) // q] = b[k][(c - rb[1]) // q:(e - rb[1]) // q, (a - rb[0]) // q:(d - rb[0]) // q]
-    have[(c - r[1]) // 2:(e - r[1]) // 2, (a - r[0]) // 2:(d - r[0]) // 2] = True; al = cv2.resize(cv2.imread(str(WORK / "alpha" / f"{i:04d}.png"), 0), (w // 2, h // 2), interpolation=cv2.INTER_AREA); free = cv2.distanceTransform((al <= 5).astype(np.uint8), cv2.DIST_L2, 5) * 2 > gap
+    have[(c - r[1]) // 2:(e - r[1]) // 2, (a - r[0]) // 2:(d - r[0]) // 2] = True; al = cv2.resize(cv2.imread(str(WORK / "alpha" / f"{i:04d}.png"), 0), (w // 2, h // 2), interpolation=cv2.INTER_AREA); free = cv2.distanceTransform((al <= 5).astype(np.uint8), cv2.DIST_L2, 5) * 2 > gap; from . import glow as GL; free &= cv2.resize(GL.zone(i).astype(np.uint8), (w // 2, h // 2), interpolation=cv2.INTER_NEAREST) == 0
     o = match(B, p, free & have & (n >= KMIN), 22); D = np.abs(cv2.resize(o[0] - p[0], (w // 2, h // 2), interpolation=cv2.INTER_AREA)) * .43; near = cv2.distanceTransform((al <= 5).astype(np.uint8), cv2.DIST_L2, 5) * 2 < 60; dst.mkdir(exist_ok=True); save(dst / f"{i:04d}.npz", r, *o, n=n); return float(D[near].max()), int((D[near] > .35).sum() * 4)
 
 

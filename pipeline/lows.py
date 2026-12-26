@@ -5,11 +5,11 @@ import sys
 import numpy as np, cv2
 from multiprocessing import Pool
 from .common import *
-from . import plan as PL, bglook as BG, plates as PT, reg as RG, masks as MK
+from . import plan as PL, bglook as BG, plates as PT, reg as RG, masks as MK, glow as GL
 SIG = .27 * PL.FPS; w4, h4 = BG.W // BG.S, BG.H // BG.S
 
 
-def dmask(i): m = PT.here(i).astype(np.uint8); return cv2.dilate((cv2.resize(m.astype(np.float32), (BG.W, BG.H), interpolation=cv2.INTER_AREA) > .3).astype(np.uint8), MK.ELL(9)) > 0      # 8 half-res px + 9 px here = ~14 px
+def dmask(i): m = PT.here(i).astype(np.uint8); return GL.whole(i, BG.W, BG.H) | (cv2.dilate((cv2.resize(m.astype(np.float32), (BG.W, BG.H), interpolation=cv2.INTER_AREA) > .3).astype(np.uint8), MK.ELL(9)) > 0)      # 8 half-res px + 9 px here = ~14 px
 
 
 def init():
@@ -60,6 +60,12 @@ def resid():
 
 if __name__ == "__main__":
     if "--resid" in sys.argv: cv2.setNumThreads(2); resid(); raise SystemExit
+    if "--glow" in sys.argv:                                              # only the maps the glow zone touches, in place
+        for f, fn, m in (("low", low, 0), ("low_s", smooth, 24), ("low_d", steady, 24)):
+            fr = range(GL.T0 - m, GL.T3 + m + 1); A = np.load(WORK / f"{f}.npy")
+            with Pool(int(__import__("os").environ.get("NP", 4)), init) as Q: A[fr.start:fr.stop] = np.stack(Q.map(fn, fr, chunksize=4))
+            np.save(WORK / f"{f}_tmp.npy", A); (WORK / f"{f}_tmp.npy").rename(WORK / f"{f}.npy"); print(f, "done", flush=True)
+        raise SystemExit
     if "--check" not in sys.argv:
         for f, fn in (("low", low), ("low_s", smooth), ("low_d", steady))[2 if "--steady" in sys.argv else 0:]:
             with Pool(4, init) as Q: np.save(WORK / f"{f}.npy", np.stack(Q.map(fn, range(PL.NSRC), chunksize=8)).astype(np.float32))

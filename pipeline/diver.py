@@ -66,6 +66,15 @@ def grade(x, c, Z, off=0):
     return np.stack([L, a, b], -1).astype(np.float32)
 
 
+def skin_hue(o, i):
+    """hands: the brightest hazy skin came out almost white beside a tan forearm (t 10.6-12.6) -> the forearm's hue, brightness unchanged.  Shaded skin (t > 11) came out grey-green -> never cooler than the shaded arm"""
+    L, a, b = np.moveaxis(o, -1, 0); ramp = lambda lo, hi: float(np.clip((i - lo) / (hi - lo), 0, 1)); q = ramp(319, 327) * (1 - ramp(400, 412))
+    if q > 0: w = q * np.clip((L - 68) / 8, 0, 1); b = b + w * np.maximum(np.interp(L, [70, 80, 90], [10.0, 10.5, 9.0]) - b, 0) * .9; a = a + w * np.maximum(-3.5 - a, 0) * .8
+    q = ramp(331, 341)
+    if q > 0: lo = lambda v, k, r: np.where(v < k, k - r * (1 - np.exp(-(k - np.minimum(v, k)) / r)), v); a = a + q * (lo(a, -9.0, 2.0) - a); b = b + q * (lo(b, 2.5, 1.5) - b)
+    return np.stack([L, a, b], -1).astype(np.float32)
+
+
 class Diver:
     def __init__(s):
         z = np.load(WORK / "diver.npz"); s.Z = {k: z[k] for k in z.files}; p = WORK / "diver_off.npz"; s.off = np.load(p) if p.exists() else None; s.T = np.array([ANCHORS[k] for k in (1, 2, 3)], float)
@@ -78,8 +87,8 @@ class Diver:
 
     def __call__(s, x, g, h, i):
         """x: Lab of his own colour, g / h: gear / shorts weights -> graded Lab, classes mixed over their soft borders; the yellow snorkel tip (visible from t 11.3) keeps its colour"""
-        k = np.clip(1 - g - h, 0, 1)[..., None]; o = k * grade(x, "skin", s.Z, s.offset("skin", i)) + h[..., None] * grade(x, "shorts", s.Z, s.offset("shorts", i)) + g[..., None] * grade(x, "gear", s.Z, s.offset("gear", i))
-        if i < 11.3 * PL.FPS: return o
+        k = np.clip(1 - g - h, 0, 1)[..., None]; o = k * skin_hue(grade(x, "skin", s.Z, s.offset("skin", i)), i) + h[..., None] * grade(x, "shorts", s.Z, s.offset("shorts", i)) + g[..., None] * grade(x, "gear", s.Z, s.offset("gear", i))
+        if i < 331: return o
         u = tip(x)
         if u.max() < .2: return o
         y = np.stack([np.clip(88 + 1.2 * (x[..., 0] - 57.3), 60, 91), np.full(u.shape, -4.0), np.clip(29 + 2.0 * (x[..., 2] - 1.2), 16, 36)], -1).astype(np.float32); return o * (1 - u[..., None]) + y * u[..., None]      # photo C: 88, -4, 28 (up to 36)

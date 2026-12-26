@@ -46,7 +46,22 @@ def classify(i, T, roi=None, z=None):
             if m is None or not len(np.atleast_1d(sc)) or np.max(sc) < .35 or (z[f"p{MK.PARTS.index(n)}"] > 127).sum() / max(big, 1) > cap: continue
             o = np.maximum(o, m * float(np.clip((np.max(sc) - .25) / .35, .2, 1)))
         return o
-    c = lambda x: np.clip(x, -4, 4); vg, vh, vs = vote(GEAR, .3), vote(["shorts"], .5), vote(["skin"], .9); eg = c((tl - L[..., 0]) / 1.2) + 2.2 * vg - 1.6 * vs - 1.6 * vh; eh = np.minimum(c((tb - L[..., 2]) / 1.0), c((L[..., 0] - tl - 7) / 1.5)) + 2.6 * vh - 2.0 * vs - 1.0 * vg; e = np.exp(1.4 * np.stack([np.zeros_like(eg), eg, eh])); e /= e.sum(0); g = lambda a: cv2.GaussianBlur(a.astype(np.float32), (0, 0), .8); return g(e[1]), g(e[2])
+    c = lambda x: np.clip(x, -4, 4); vg, vh, vs = vote(GEAR, .3), vote(["shorts"], .5), vote(["skin"], .9); eg = c((tl - L[..., 0]) / 1.2) + 2.2 * vg - 1.6 * vs - 1.6 * vh; eh = np.minimum(c((tb - L[..., 2]) / 1.0), c((L[..., 0] - tl - 7) / 1.5)) + 2.6 * vh - 2.0 * vs - 1.0 * vg; e = np.exp(1.4 * np.stack([np.zeros_like(eg), eg, eh])); e /= e.sum(0); g = lambda a: cv2.GaussianBlur(a.astype(np.float32), (0, 0), .8); G, H = g(e[1]), g(e[2]); bp = WORK / "bridge" / f"{i:04d}.png"
+    if bp.exists(): G = G * (1 - cv2.imread(str(bp), 0) / 255. * np.clip((L[..., 0] - tl - 1.5) / 1.5, 0, 1)).astype(np.float32)      # ankle between shoe and leg: skin unless as dark as the shoe
+    if 120 <= i <= 272 and P["shoe"][0] is not None: G = G * (1 - cv2.dilate((P["shoe"][0] > .3).astype(np.uint8), MK.ELL(12)) * np.clip((L[..., 0] - tl - .5) / 1.5, 0, 1)).astype(np.float32)      # an ankle as bright as the sand is not the shoe
+    return hem(i, L, G, H)
+
+
+def hem(i, L, G, H, near=70):
+    """t 11-11.8: the hem of the shorts at the left (bluer and less green than his skin of the same brightness) fell between the two thresholds and got the skin look: a see-through lilac film.
+    Colour beside the line of his skin, only where it touches the shorts of the same frame"""
+    t = float(np.clip(min((i - 327) / 4, (355 - i) / 4), 0, 1))
+    if t <= 0: return G, H
+    l, a, b = np.moveaxis(L, -1, 0); sc = (a + 25 + .28 * (l - 55)) - (b + 14.5 + .25 * np.maximum(l - 55, 0)); q = np.clip((sc - 2.8) / 1.4, 0, 1) * np.clip((l - 47) / 2, 0, 1) * (1 - G); S = (H > .5).astype(np.uint8); n, lb, st, _ = cv2.connectedComponentsWithStats(S)
+    S = np.isin(lb, [k for k in range(1, n) if st[k, 4] > 800]).astype(np.uint8)
+    if not S.any(): return G, H
+    d = cv2.distanceTransform(S ^ 1, cv2.DIST_L2, 5); w = (((q > .5) | (S > 0)) & (d < near)).astype(np.uint8); w = cv2.morphologyEx(w, cv2.MORPH_CLOSE, MK.ELL(2)); n, lb, st, _ = cv2.connectedComponentsWithStats(w); keep = np.isin(lb, np.unique(lb[(S > 0) & (w > 0)])) & (lb > 0)
+    q = np.where(cv2.dilate(keep.astype(np.uint8), MK.ELL(2)) > 0, q, 0) * np.clip((near - d) / 15, 0, 1); q = cv2.GaussianBlur(q.astype(np.float32), (0, 0), 1.0) * t; return G, np.maximum(H, q * (1 - G))
 
 
 def patch(R):
