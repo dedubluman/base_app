@@ -6,7 +6,7 @@ from .base import *
 
 def decode():
     if not RAW.exists() or RAW.stat().st_size != FB * NSRC:
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(REPO / "input/source.mov"), "-an", "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", str(RAW)], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(SRC), "-an", "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", str(RAW)], check=True)
     n = RAW.stat().st_size / FB; print("decoded frames", n); assert n == NSRC
     P = np.stack([np.rint(small(raw(i)) * 255).astype(np.uint8) for i in range(NSRC)]); np.save(WORK / "proxy.npy", P)
     d = np.array([np.abs(P[i].astype(np.int16) - P[i - 1]).mean() for i in range(1, NSRC)]); print("frame-to-frame MAD: min %.3f median %.3f max %.3f, duplicates (<0.05): %s" % (d.min(), np.median(d), d.max(), (np.flatnonzero(d < .05) + 1).tolist()[:20]))
@@ -28,7 +28,7 @@ def photos(folder):
 
 
 def test_pictures():
-    U = np.array(used()); return sorted({int(U[np.abs(U / FPS - t).argmin()]) for t in (0, 2.1, 5, 8, 11, 14, 16.5, 20, 21.62, 25, 30.26, 33)})
+    U = np.array(used()); return sorted({int(U[np.abs(U / FPS - t).argmin()]) for t in ((0, 2, 5, 8, 10.5, 13.8) if CLIP == 2 else (0, 2.1, 5, 8, 11, 14, 16.5, 20, 21.62, 25, 30.26, 33))})
 
 
 def denoise(k, n):

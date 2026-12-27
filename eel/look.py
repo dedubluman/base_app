@@ -4,7 +4,7 @@ from .base import *
 
 
 def looks():
-    p = WORK / "looks.pkl"
+    p = REPO / "work/looks.pkl"                          # one fit for both clips: the three photo pairs belong to clip 1
     if not p.exists():
         rs = lambda x: cv2.resize(x, (736, 1308), interpolation=cv2.INTER_AREA)
         r = M.fit_looks({k: rs(den(n)) for k, n in ANCHOR.items()}, {k: photo(REPO / f"refs/graded_{k}.jpg") for k in ANCHOR}); pickle.dump(r, open(p, "wb"))

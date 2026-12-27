@@ -109,7 +109,7 @@ def refined_keep(n, carried, refined):
 def follow(names, force=False):
     """solve the chains side by side, always the next picture whose SAM features are there; runs behind the backbone pass"""
     torch.set_num_threads(1); torch.set_flush_denormal(True); S = Clicker(); t0 = time.time(); L = []; st = {}
-    for k in names: c = CR.chains()[k]; st[k] = [c if c[0] == ANCHOR[k[0]] else [ANCHOR[k[0]]] + c, 0]
+    for k in names: c = CR.chains()[k]; st[k] = [c if CLIP == 2 or c[0] == ANCHOR[k[0]] else [ANCHOR[k[0]]] + c, 0]
     while st:
         busy = False
         for k in list(st):
@@ -118,7 +118,8 @@ def follow(names, force=False):
             n = c[i]; p = MASKS / f"{n:04d}.npz"
             if force and i > 0 or not p.exists():
                 if not (SAMD / f"{n:04d}.npz").exists(): continue
-                if i == 0: carried = refined = (M.outline(k[0], W // 2, H // 2) > .5).astype(np.uint8)
+                if i == 0 and CLIP == 2: z = np.load(SAMD / f"{n:04d}.npz"); carried = refined = one_blob(to_half(sig(z["moray eel|box|m"][0].astype(np.float32)), z["crop"]) > .5)
+                elif i == 0: carried = refined = (M.outline(k[0], W // 2, H // 2) > .5).astype(np.uint8)
                 else: carried, refined = carry(mask(c[i - 1]), c[i - 1], n)
                 m, r, how = picture(S, n, carried, refined); save(n, m, r, how); L.append((n, k, how, float(r["iou"]), float(r["det_iou"]), r["hist"]))
                 if how == "flow" or r["iou"] < .95 or len(L) % 50 == 0: print(f"[{k}] f{n} t{n / FPS:.1f} {how} IoU {r['iou']:.3f} detector {r['det_iou']:.3f} {r['hist']}", flush=True)
@@ -144,7 +145,7 @@ def test(show=True):
     if show:
         print(f"{len(R)} masks: IoU with carried neighbours min {I.min():.3f} median {np.median(I):.3f}; area dev max {max(abs(r['darea']) for r in R):.3f}; missed skin max {max(r['skin'] for r in R)}; lost/extra thickness max {max(r.get('lost', 0) for r in R)}/{max(r.get('extra', 0) for r in R)} px; flow {[r['n'] for r in R if r['how'] == 'flow']}")
         for a, n in ANCHOR.items():
-            if n in U: print(a, "IoU with outline %.3f" % iou(mask(n), M.outline(a, W // 2, H // 2) > .5), end="  ")
+            if n in U and CLIP == 1: print(a, "IoU with outline %.3f" % iou(mask(n), M.outline(a, W // 2, H // 2) > .5), end="  ")
         F = [r for r in R if r["fail"]]; print("\nfailing", len(F), [(r["n"], round(r["n"] / FPS, 1), r["fail"], r.get("prev"), r.get("next"), r["darea"], r["skin"]) for r in F][:40]); D = []
         for row in M.TABLE:
             r = min(R, key=lambda r: abs(r["n"] / FPS - row[0]))
@@ -171,7 +172,7 @@ SAMM = WORK / "mask_sam"
 def logits(n): z = np.load(SAMM / f"{n:04d}.npz"); return z["logits"].astype(np.float32), z["crop"]
 def evidence(n):
     """SAM logits as a half-size map, -4..4. On photo A the reference outline is added, so the first pictures settle on it"""
-    lg, crop = logits(n); e = np.clip(to_half(np.clip(lg, -4, 4) + 4, crop) - 4, -4, 4); return np.clip(e + M.outline("A", W // 2, H // 2) * 8 - 4, -4, 4) if n == ANCHOR["A"] else e
+    lg, crop = logits(n); e = np.clip(to_half(np.clip(lg, -4, 4) + 4, crop) - 4, -4, 4); return np.clip(e + M.outline("A", W // 2, H // 2) * 8 - 4, -4, 4) if CLIP == 1 and n == ANCHOR["A"] else e
 def consensus(n, U, m):
     """0/1 half-size target of picture n, and the averaged evidence"""
     b = bbox(m); w = CR.window(b); g = lambda j: cv2.cvtColor(CR.cut(half(j), w), cv2.COLOR_RGB2GRAY); c1 = g(n); h, k = c1.shape; X, Y = np.meshgrid(np.arange(k, dtype=np.float32), np.arange(h, dtype=np.float32)); dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM); i = U.index(n); s = CR.cut(evidence(n), w) * 1.; q = 1.
@@ -197,6 +198,34 @@ def complete(k, n_):
         if got < .8 or over > 8: bad.append((n, round(float(got), 2), over)); q = np.where((G > 0) & (q < 1), 1., np.where((G == 0) & (q > -1), -1., q)).astype(np.float32); c = one_blob(to_half(sig(q), crop) > .5)
         r.update(logits=q.astype(np.float16), completed=int(add.sum() * 4)); np.savez(SAMM / f"tmp_{n:04d}.npz", bits=np.packbits(c.astype(np.uint8)), how="sam", **r); (SAMM / f"tmp_{n:04d}.npz").rename(SAMM / f"{n:04d}.npz"); o.append((n, int(add.sum() * 4), round(float(got), 2), round(over)))
     print(f"[complete{k}] (picture, px added, share the decoder took, px beyond)", o, "| target drawn directly:", bad, flush=True)
+def tube(k, n_, src="mask_pol", dst="mask"):
+    """clip 2: the nostril tube in front of the snout (raw L 30-35 against 5-20 behind it) hangs on by a dark neck, SAM leaves it out. Found in every picture by itself, added to that picture's logits.
+    Last mask step: reads work2/mask_pol (the polished masks), writes work2/mask"""
+    o = []
+    for n in used()[k::n_]:
+        z = np.load(WORK / src / f"{n:04d}.npz"); r = {q: z[q] for q in z.files if q not in ("bits", "how")}; lg, crop = z["logits"].astype(np.float32), z["crop"]; m = one_blob(to_half(sig(lg), crop) > .5); q = tube_map(n, m); r["completed"] = int(q.sum() * 4)
+        if q.any(): lg = np.maximum(lg, to_grid(M.blur(q.astype(np.float32), 1.), crop) * 8 - 4)
+        c = one_blob(to_half(sig(lg), crop) > .5); r["logits"] = lg.astype(np.float16); np.savez(WORK / dst / f"tmp_{n:04d}.npz", bits=np.packbits(c.astype(np.uint8)), how="sam", **r); (WORK / dst / f"tmp_{n:04d}.npz").rename(WORK / dst / f"{n:04d}.npz"); o.append((n, r["completed"]))
+    print(f"[tube{k}]", o, flush=True)
+def tube_map(n, m):
+    """half-size 0/1 map of the tube outside mask m: the small bright piece touching the snout, 45-115 px below the eye's centre, that stands out most from what surrounds it, over a range of levels
+    (where the ground behind is bright too, the tube comes free only at a higher one)"""
+    import json
+    ex, ey = json.loads((EYE / f"{n:04d}.json").read_text())["near"][:2]; b = bbox(m); x0, y0 = max(int(b[0]) - 60, 0), int(ey) + 15; h, w = 125, int(ex) - 90 - x0
+    L = M.blur(M.lab(den(n)[y0:y0 + h, x0:x0 + w])[..., 0], 1.); full = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)[y0:y0 + h, x0:x0 + w]; near = cv2.dilate(full, M.ELL(6)); best = (0, None)
+    for th in np.arange(23, 34, 1.):
+        l, z, st, ce = cv2.connectedComponentsWithStats(cv2.morphologyEx(((L > th) & (full == 0)).astype(np.uint8), cv2.MORPH_OPEN, M.ELL(2)))
+        for j in range(1, l):
+            if not 25 < st[j, 4] < 600 or st[j, 0] < 4 or st[j, 3] > 55 or st[j, 2] < 6 or not 30 < ce[j][1] < 100: continue
+            q = (z == j).astype(np.uint8)
+            if not (near[q > 0] > 0).any(): continue
+            ring = (cv2.dilate(q, M.ELL(7)) > 0) & (cv2.dilate(q, M.ELL(3)) == 0) & (full == 0)
+            if ring.sum() < 40: continue
+            c = float(L[q > 0].mean() - np.percentile(L[ring], 75)); v = c * np.sqrt(st[j, 4])
+            if c > 5 and v > best[0]: best = (v, q)
+    o = np.zeros((H, W), np.uint8)
+    if best[1] is not None: o[y0:y0 + h, x0:x0 + w] = cv2.dilate(best[1], M.ELL(2))
+    return ((cv2.resize(o, (W // 2, H // 2), interpolation=cv2.INTER_AREA) > 0) & (m == 0)).astype(np.uint8)
 def polish(k, n_, N, lim=5.):
     torch.set_num_threads(1); torch.set_flush_denormal(True); S = Clicker(); MASKS.mkdir(exist_ok=True); o = []; U = used(); X, Y = np.meshgrid(np.arange(W // 2) * 2., np.arange(H // 2) * 2.)
     for n in N[k::n_]:
@@ -225,5 +254,6 @@ if __name__ == "__main__":
     if a[0] == "solve": follow([q for q in a[1:] if q[0] != "-"] or list(CR.chains()), "--force" in a)
     elif a[0] == "polish": lo, hi = (float(a[3]), float(a[4])) if len(a) > 4 else (0, 99); polish(int(a[1]), int(a[2]), [n for n in used() if lo <= n / FPS <= hi])
     elif a[0] == "adopt": MASKS.rename(WORK / "mask_det"); SAMM.mkdir(); [os.link(p, SAMM / p.name) for p in (WORK / "mask_det").glob("[0-9]*.npz")]      # once, after the solver; then complete, polish
+    elif a[0] == "tube": tube(int(a[1]), int(a[2]))
     elif a[0] == "complete": complete(int(a[1]), int(a[2]))
     else: test()

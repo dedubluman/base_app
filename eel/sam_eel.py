@@ -21,8 +21,11 @@ class EelSam(Sam):
 
 def crop_of(box):
     """integer square (x0, y0, side) in source px"""
+    if CLIP == 2: s = int(round(1.16 * (box[2] - box[0]) / 2)) * 2; return int(np.clip(round((box[0] + box[2] - s) / 2), 0, W - s)), int(np.clip(round((box[1] + box[3] - s) / 2), 0, H - s)), s      # wide eel: the crop stays inside the picture
     s = int(round(1.4 * max(box[2] - box[0], box[3] - box[1]) / 2)) * 2; return int(round((box[0] + box[2]) / 2 - s / 2)), int(round((box[1] + box[3]) / 2 - s / 2)), s
-def boxes(): return {int(r[0]): r[1:] for c in CR.chains() for r in np.load(WORK / f"prebox_{c}.npy")}
+def boxes():
+    if CLIP == 2: return {n: M.expect(n / FPS)[0] for n in used()}
+    return {int(r[0]): r[1:] for c in CR.chains() for r in np.load(WORK / f"prebox_{c}.npy")}
 
 
 def order():
@@ -39,9 +42,10 @@ def main():
     for c, i in enumerate(todo):
         x0, y0, s = crop_of(B[i]); b = ((B[i] - [x0, y0, x0, y0]) / s).tolist(); S.image(np.rint(den(i)[y0:y0 + s, x0:x0 + s] * 255).astype(np.uint8)); o = dict(crop=np.array([x0, y0, s]), pix=S.pix.numpy().astype(np.float16), h0=S.hr[0].numpy().astype(np.float16), h1=S.hr[1].numpy().astype(np.float16))
         def ask(w, bx): p, m = S.answers(w, bx); k = f"{w}|{'box' if bx else 'text'}"; o[k + "|p"], o[k + "|m"] = p.astype(np.float32), m.astype(np.float16); return k
-        ref = cv2.resize(CR.pre(i)[y0 // 2:(y0 + s) // 2, x0 // 2:(x0 + s) // 2], (288, 288)) > 0; fit = lambda k: max([float(p) * CR.iou(m > 0, ref) for p, m in zip(o[k + "|p"], o[k + "|m"])], default=0); good = fit(ask("moray eel", b))
+        b = np.clip(b, 0, 1).tolist(); q = np.zeros((288, 288), bool); q[int(b[1] * 288):int(b[3] * 288), int(b[0] * 288):int(b[2] * 288)] = 1      # clip 2 has no carried outline: only the box
+        ref = q if CLIP == 2 else cv2.resize(CR.pre(i)[y0 // 2:(y0 + s) // 2, x0 // 2:(x0 + s) // 2], (288, 288)) > 0; fit = lambda k: max([float(p) * CR.iou(m > 0, ref) for p, m in zip(o[k + "|p"], o[k + "|m"])], default=0); good = fit(ask("moray eel", b))
         for w, bx in (("eel", b), ("fish", b), ("moray eel", None)):                            # fallbacks: only if the first answer is unsure or far from the expected shape
-            if good < .7: good = max(good, fit(ask(w, bx)))
+            if good < (.4 if CLIP == 2 else .7): good = max(good, fit(ask(w, bx)))
         ask("eye", None); np.savez(SAMD / f"tmp{a.k}.npz", **o); (SAMD / f"tmp{a.k}.npz").rename(SAMD / f"{i:04d}.npz"); d = (time.time() - t0) / (c + 1)
         if c in (0, 2, 11) or c % 25 == 0: print(f"[sam{a.k}] {c + 1}/{len(todo)} f{i} crop {s} eel {o['moray eel|box|p'][:1]} fit {good:.2f} eye {o['eye|text|p'][:2]} {d:.1f} s/picture ETA {d * (len(todo) - c - 1) / 60:.0f} min", flush=True)
     print(f"[sam{a.k}] done {time.time() - t0:.0f}s", flush=True)

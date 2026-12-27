@@ -5,15 +5,19 @@ import numpy as np, cv2
 REPO = Path(__file__).resolve().parents[1]; WORK = REPO / "work"; sys.path.insert(0, str(REPO))
 from pipeline.common import load16, save16, luma, guided_filter      # noqa
 from eel import moray as M                                           # noqa
-W, H, FPS, NSRC = 1520, 2704, 30000 / 1001, 1024
+CLIP = int(os.environ.get("EEL_CLIP", 1)); W, H, FPS, NSRC = 1520, 2704, 30000 / 1001, 1024; SRC, FINAL, OFPS, WIDTH = REPO / "input/source.mov", REPO / "output/moray_graded_9x16.mp4", "30", 1104.
 OW, OH = 1080, 1920
 ANCHOR = dict(A=0, B=648, C=907)
+if CLIP == 2:
+    from eel import clip2 as K2
+    WORK = REPO / "work2"; WORK.mkdir(exist_ok=True); NSRC = K2.NSRC; SRC, FINAL, OFPS, WIDTH = REPO / "input2/source.mp4", REPO / "output/moray2_graded_9x16.mp4", "30000/1001", 1200.; ANCHOR = dict(A=0); M.TABLE = K2.table(FPS); M.weights = K2.weights
 TRY = "try_" if os.environ.get("EEL_TRY") else ""        # EEL_TRY=1: the 12 test pictures live in their own folders
 RAW, DEN, SAMD, OUT = WORK / "raw.yuv", WORK / "den", WORK / "sam", WORK / "out"; MASKS, EYE, GRD = (WORK / (TRY + d) for d in ("mask", "eye", "graded"))
 FB = W * H * 3 // 2; cv2.setNumThreads(1)                              # one OpenCV thread per process: its pool does not survive a fork
 
 
-def ramp(): return M.build(FPS)
+if CLIP == 1: K2 = None
+def ramp(): return K2.ramp() if CLIP == 2 else M.build(FPS)
 def used():
     fr = ramp()[1]; return sorted({f[1] for f in fr} | {f[2] for f in fr if f[0] == "rife"})
 

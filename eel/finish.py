@@ -2,7 +2,7 @@
 import subprocess
 from multiprocessing import Pool
 from .base import *
-DST = REPO / "output" / "moray_graded_9x16.mp4"; AMOUNT, SIG, THR, GRAIN = .6, .9, .003, .8
+DST = FINAL; AMOUNT, SIG, THR, GRAIN = .6, .9, .003, .8
 rd = lambda p: cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
 
 
@@ -37,8 +37,8 @@ def one(j):
 
 if __name__ == "__main__":
     DST.parent.mkdir(exist_ok=True); n = len(ramp()[1]); tmp = DST.with_name("tmp_moray.mp4")
-    p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{OW}x{OH}", "-r", "30", "-color_range", "tv", "-colorspace", "bt709", "-i", "-", "-an", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "15", "-preset", "slow", "-x264-params", "aq-mode=3:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
-                          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-r", "30", "-movflags", "+faststart", str(tmp)], stdin=subprocess.PIPE)
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{OW}x{OH}", "-r", OFPS, "-color_range", "tv", "-colorspace", "bt709", "-i", "-", "-an", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "15", "-preset", "slow", "-x264-params", "aq-mode=3:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
+                          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-r", OFPS, "-movflags", "+faststart", str(tmp)], stdin=subprocess.PIPE)
     with Pool(4) as P:
         for j, b in enumerate(P.imap(one, range(n), chunksize=2)): p.stdin.write(b)
     p.stdin.close(); r = p.wait(); assert r == 0, r; tmp.rename(DST); print("encoded", DST, round(DST.stat().st_size / 1e6, 1), "MB")

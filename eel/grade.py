@@ -31,8 +31,8 @@ def render(n, src, C, E, B, G):
     """M.render() as supplied, plus contour() and one thing the user asked for afterwards: the far eye is red too. It gets the look of the near eye at full strength, on SAM's own mask and to the end
     (the supplied code tints it at half strength and stops at t 29.4)"""
     x = M.lab(cv2.warpAffine(src.astype(np.float32), C, (OW, OH), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT_101)); s = np.hypot(C[0, 0], C[1, 0]); I = np.linalg.inv(np.vstack([C, [0, 0, 1]])); Y, X = np.mgrid[0:OH, 0:OW].astype(np.float32)
-    q = E[n]["near"]; near = [*(I @ [q[0], q[1], 1])[:2], q[2] / s, q[3] / s, q[4] - np.degrees(np.arctan2(C[1, 0], C[0, 0]))]; a = M.edge(x, matte(n, src, C), max(round(6 * OW / 1080), 2)); e = np.maximum(M.ellipse(near, X, Y, 2.), far_mask(n, C, x[..., 0], a))
-    o = M.grade(B, G, x, a, e, M.weights(n / FPS), (X + .5) / OW * 2 - 1, (Y + .5) / OH * 2 - 1, W / 736 / s); return M.rgb(contour(o, a, x[..., 0], e)), a, e
+    q = np.array(E[n]["near"]); q[2:4] *= 1. if CLIP == 1 else 1.13; near = [*(I @ [q[0], q[1], 1])[:2], q[2] / s, q[3] / s, q[4] - np.degrees(np.arctan2(C[1, 0], C[0, 0]))]; a = M.edge(x, matte(n, src, C), max(round(6 * OW / 1080), 2)); e = np.maximum(M.ellipse(near, X, Y, 2.), far_mask(n, C, x[..., 0], a) if CLIP == 1 else 0)
+    o = (M.grade if CLIP == 1 else lambda *q: K2.grade(M, *q))(B, G, x, a, e, M.weights(n / FPS), (X + .5) / OW * 2 - 1, (Y + .5) / OH * 2 - 1, W / 736 / s); return M.rgb(contour(o, a, x[..., 0], e)), a, e
 
 
 def picture(n, C, E, B, G, dst=GRD, k=0):

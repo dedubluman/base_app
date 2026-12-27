@@ -2,12 +2,13 @@
 python -m eel.carry half k n | chains        chains = pure optical-flow transport of the photo outlines: only places the SAM crops"""
 import sys, time
 from .base import *
-HALF = WORK / "half"; PRE = WORK / "pre"; WW, WH = 760, 900                    # source window of the flow, half size = 380 x 450
+HALF = WORK / "half"; PRE = WORK / "pre"; WW, WH = (1240, 900) if CLIP == 2 else (760, 900)                    # source window of the flow, half size = 380 x 450
 
 
 def chains():
     """picture lists outwards from the anchors; they meet at about t 11 and t 26"""
     U = used(); t = lambda n: n / FPS
+    if CLIP == 2: return {f"A{i}": c.tolist() for i, c in enumerate(np.array_split(np.array(U), 4))}
     return dict(Af=[n for n in U if t(n) <= 11.], Bb=[n for n in U if 11. < t(n) <= 21.63][::-1], Bf=[n for n in U if 21.62 <= t(n) <= 26.], Cb=[n for n in U if 26. < t(n) <= 30.27][::-1], Cf=[n for n in U if t(n) >= 30.26])
 def half(n): return np.load(HALF / f"{n:04d}.npy")
 def window(box):
