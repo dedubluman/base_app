@@ -36,18 +36,20 @@ def plan():
     for k, i in enumerate(U): x, y, w = C[k]; o[str(i)] = dict(x=float(np.clip(x, 0, 3840 - w)), y=float(np.clip(y, 0, 3360 - w * 16 / 9)), w=float(w), dx=float(z[k, 0]), dy=float(z[k, 1]), r=float(z[k, 2]))
     # widen or shift smoothly where he comes closer than 2.5 % to a side (not the stick), and where the warped picture would leave the source
     add = np.zeros((len(U), 2)); low = 0
-    for it in range(6):
-        need = np.zeros((len(U), 2)); mg = []
+    for it in range(9):
+        need = np.zeros((len(U), 3)); mg = []
         for k, i in enumerate(U):
             c = o[str(i)]; w, h = c["w"], c["w"] * 16 / 9; m = cv2.imread(str(WORK / "mask" / f"{i:04d}.png"), 0) > 127; cl = cv2.imread(str(WORK / "cls" / f"{i:04d}.png"))[..., ::-1]; top = c["y"] + c["dy"]; b = body(m, cl, i)
             x0, y0, x1, y1 = b; L, R, Tp = x0 - (c["x"] + c["dx"]), c["x"] + c["dx"] + w - x1, y0 - top; mg.append(min(L / w, R / w, Tp / h)); e = .027 * w
-            if L < e and R < e: need[k, 0] = 0
-            elif L < e: need[k, 0] = L - e
-            elif R < e: need[k, 0] = e - R
+            if L + R < 2.15 * e: need[k, 2] = 2.15 * e - (L + R); need[k, 0] = (L - R) / 2
+            elif L < e: need[k, 0] = L - 1.02 * e
+            elif R < e: need[k, 0] = 1.02 * e - R
             if Tp < .027 * h: need[k, 1] = Tp - .027 * h
         print("round", it, "smallest margin %", round(100 * min(mg), 2), "at t", round(U[int(np.argmin(mg))] / FPS, 2), "below 2.5 %:", sum(v < .025 for v in mg))
-        if min(mg) >= .025 or it == 5: break
+        if min(mg) >= .025 or it == 8: break
         from scipy.ndimage import maximum_filter1d as MX
+        wd = G(MX(need[:, 2], 13), 3)
+        for k, i in enumerate(U): c = o[str(i)]; w2 = min(c["w"] + float(wd[k]), 3360 * 9 / 16); c["x"] -= (w2 - c["w"]) / 2; c["y"] -= (w2 - c["w"]) * 8 / 9; c["w"] = w2
         for a in (0, 1): neg, pos = G(MX(np.maximum(-need[:, a], 0), 13), 3), G(MX(np.maximum(need[:, a], 0), 13), 3); sh = pos - neg; [o[str(i)].__setitem__("xy"[a], o[str(i)]["xy"[a]] + float(sh[k])) for k, i in enumerate(U)]
         for i in U: c = o[str(i)]; c["x"] = float(np.clip(c["x"], 0, 3840 - c["w"])); c["y"] = float(np.clip(c["y"], 0, 3360 - c["w"] * 16 / 9))
     out = 0
@@ -57,7 +59,7 @@ def plan():
             X, Y = xy(c, np.array([[0, OW], [0, OW]], np.float32), np.array([[0, 0], [OH, OH]], np.float32)); e = [min(X.min(), 0), min(Y.min(), 0), max(X.max() - 3840, 0), max(Y.max() - 3360, 0)]
             if max(map(abs, e)) < .5: break
             c["dx"] -= e[0] + e[2]; c["dy"] -= e[1] + e[3]; out += 1
-    print("frames pushed back inside:", out); (WORK / "cam.json").write_text(json.dumps(o))
+    print("frames pushed back inside:", out); (WORK / "cam.json").write_text(json.dumps(o, default=float))
 
 
 def body(m, cl, i):
@@ -78,5 +80,5 @@ if __name__ == "__main__":
     if sys.argv[1] == "track":
         U = used()
         with Pool(4) as P: T = P.map(pair, list(zip(U[:-1], U[1:])), chunksize=4)
-        (WORK / "track.json").write_text(json.dumps(T))
+        (WORK / "track.json").write_text(json.dumps(T, default=float))
     plan()

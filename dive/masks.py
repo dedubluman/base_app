@@ -73,15 +73,20 @@ def tube_map(T, y0):
 def grow(m, lab, P, E, T, info):
     """black grip ring, watch and strap: very dark pixels of this picture that are wedged into the mask; dark ripples only touch it with a tip and stay out"""
     L = lab[..., 0]; add = 0; Y, X = np.mgrid[0:H, 0:W]; ring = np.zeros((H, W), bool)
-    if T is not None: (a, _), (b, _2) = T; w = (b[0] + b[1] * Y) - (a[0] + a[1] * Y); ring = (np.abs(X - (a[0] + a[1] * Y + b[0] + b[1] * Y) / 2) < 1.35 * np.maximum(w, 60)) & (Y > 800) & (Y < 1140)
-    E, P = dist(lab, cv2.dilate(((m > .4) | ring).astype(np.uint8), ELL(6)))                     # the ring itself must not count as water
-    for r_ in range(3):
-        b = m > .5; dark = ((L < .62 * P[..., 0]) & (E > 9)) | (ring & (E > 9)); c = cv2.morphologyEx((dark & ~b).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); n, lb, st, _ = comps(c); near = cv2.dilate(b.astype(np.uint8), ELL(3)) > 0; ch = False
-        for k in range(1, n):
-            x, y, w_, h_, a_ = st[k]
-            if a_ < 40: continue
-            y0, x0 = max(y - 4, 0), max(x - 4, 0); s_ = np.s_[y0:y + h_ + 4, x0:x + w_ + 4]; q = (lb[s_] == k); rim = (cv2.dilate(q.astype(np.uint8), ELL(1)) > 0) & ~q; f = (near[s_] & rim).sum() / max(rim.sum(), 1); inr = ring[s_][q].mean()
-            if a_ < (30000 if inr > .7 else 12000) and (f > .45 or (inr > .7 and f > .12)): v = m[s_]; v[cv2.morphologyEx(q.astype(np.uint8), cv2.MORPH_CLOSE, ELL(1)) > 0] = 1; add += int(a_); ch = True
+    if T is not None: (a, _), (b, _2) = T; w = (b[0] + b[1] * Y) - (a[0] + a[1] * Y); ring = (np.abs(X - (a[0] + a[1] * Y + b[0] + b[1] * Y) / 2) < 1.35 * np.maximum(w, 75)) & (Y > 690) & (Y < 1140)
+    free = cv2.dilate((m > .3).astype(np.uint8), ELL(20)) == 0; med = np.array([np.median(L[y][free[y]]) if free[y].sum() > 100 else np.nan for y in range(0, H, 8)]); med = np.interp(np.arange(H), np.arange(0, H, 8)[~np.isnan(med)], med[~np.isnan(med)])[:, None]
+    hand = np.zeros((H, W), bool)
+    if T is not None: c = (a[0] + a[1] * Y + b[0] + b[1] * Y) / 2; hand = (np.abs(X - c) < 300) & (Y > 560) & (Y < 1000)
+    E, P = dist(lab, cv2.dilate(((m > .4) | ring | (hand & (L < .6 * med))).astype(np.uint8), ELL(6)))                     # ring and watch themselves must not count as water
+    for r_ in range(4):
+        b_ = m > .5; near = cv2.dilate(b_.astype(np.uint8), ELL(3)) > 0; ch = False
+        for kind, dark in (("ring", ring & (E > 9) & ((L < .7 * P[..., 0]) | (L > 1.15 * P[..., 0]))), ("black", hand & (L < .45 * P[..., 0]) & (E > 8)), ("dark", (L < .62 * P[..., 0]) & (E > 9))):
+            c_ = cv2.morphologyEx((dark & ~b_).astype(np.uint8), cv2.MORPH_OPEN, ELL(1)); n, lb, st, _ = comps(c_)
+            for k in range(1, n):
+                x, y, w_, h_, a_ = st[k]
+                if a_ < 40 or a_ > (30000 if kind != "dark" else 12000): continue
+                y0, x0 = max(y - 4, 0), max(x - 4, 0); s_ = np.s_[y0:y + h_ + 4, x0:x + w_ + 4]; q = (lb[s_] == k); rim = (cv2.dilate(q.astype(np.uint8), ELL(1)) > 0) & ~q; f = (near[s_] & rim).sum() / max(rim.sum(), 1)
+                if f > dict(ring=.12, black=.15, dark=.45)[kind]: v = m[s_]; v[cv2.morphologyEx(q.astype(np.uint8), cv2.MORPH_CLOSE, ELL(1)) > 0] = 1; add += int(a_); ch = True
         if not ch: break
     info["grown"] = add; z = cv2.morphologyEx((m > .5).astype(np.uint8), cv2.MORPH_CLOSE, ELL(3)) > 0; return np.where(z & ring & (E > 7), np.maximum(m, 1), m)      # hairline cracks between ring, fist and tube
 
@@ -110,6 +115,12 @@ def merge(i, z=None):
         if best is not None and best[3] > .6: num += best[2] * w; den += w; info["win"].append(best[1:2] + best[3:])
         else: info["win"].append(("none", best and best[3]))
     m = np.where(den > .05, num / np.maximum(den, 1e-3), prior); f = np.clip(den, 0, 1); m = m * f + prior * (1 - f); parts = {n: a / np.maximum(w, 1e-3) for n, (a, w) in parts.items()}
+    for k in range(int(z.get("nx", 0))):                                      # re-prompted places (fix.py)
+        w = window(z[f"x{k}_cb"]); v = put(z[f"x{k}_m"], z[f"x{k}_cb"]); n = str(z[f"x{k}_part"])
+        if n:
+            for o in parts: parts[o] = parts[o] * (1 - w * v) if o != n else np.maximum(parts[o], v * w)
+            if n not in ("skin",): m = np.maximum(m, v * w)
+        else: m = m * (1 - w) + v * w
     st = np.maximum(st0, parts["black pole"]); T = tube(lab, st)
     if T is not None:
         body = (m > .5); ys = np.arange(860, 1200); A, B = T[0][0], T[1][0]; info["tube"] = [round(T[0][1], 2), round(T[1][1], 2)]
@@ -144,7 +155,12 @@ def classes(m, parts, x):
     g = np.maximum.reduce([parts[n] for n in ("hair", "snorkel mask", "snorkel", "watch", "strap", "flipper", "swim fin")]); lens = cv2.morphologyEx((parts["snorkel mask"] > .5).astype(np.uint8), cv2.MORPH_CLOSE, ELL(16)).astype(np.float32); g = np.maximum(g, lens)
     s = parts["white shorts"]; st = x["st"].copy()
     if x["T"] is not None: st = np.maximum(st, tube_map(x["T"], 1100))
-    g = np.maximum(g, st); k = parts["skin"]; V = np.stack([k, s * 1.02, g * 1.05], -1); V = np.stack([guided_filter(x["lab"][..., 0] / 100, V[..., c].astype(np.float32), 5, 4e-4) for c in range(3)], -1); c = V.argmax(-1); sure = (V.max(-1) > .5) & (m > .5)
+    k = parts["skin"]; L = cv2.medianBlur(x["lab"][..., 0].astype(np.float32), 5)
+    if x["T"] is not None:                                                    # around the fist brightness decides: watch and strap are near black, hand and forearm are not
+        (a, _), (b, _2) = x["T"]; Y, X = np.mgrid[0:H, 0:W]; hand = (np.abs(X - (a[0] + a[1] * Y + b[0] + b[1] * Y) / 2) < 300) & (Y > 560) & (Y < 1000); f = cv2.dilate((m > .3).astype(np.uint8), ELL(20)) == 0; ref = np.median(L[560:1000][f[560:1000]])
+        blk = cv2.morphologyEx((hand & (m > .5) & (L < .28 * ref)).astype(np.uint8), cv2.MORPH_OPEN, ELL(2)); blk = cv2.morphologyEx(blk, cv2.MORPH_CLOSE, ELL(6)); n, lb, stt, _ = comps(blk); keep = np.isin(lb, [q for q in range(1, n) if stt[q, 4] > 300]); w = np.maximum(parts["watch"], parts["strap"]); other = np.maximum.reduce([parts[q] for q in ("hair", "snorkel mask", "snorkel", "flipper", "swim fin")])
+        lit = hand & (L > .6 * ref) & ((parts["hand"] > .5) | (k > .5)) & (st < .5) & (other < .5); g = np.where(lit, 0, g); g = np.where(keep, 1, g); k = np.where(keep, 0, k); s = np.where(keep, 0, s)
+    g = np.maximum(g, st); V = np.stack([k, s * 1.02, g * 1.05], -1); V = np.stack([guided_filter(x["lab"][..., 0] / 100, V[..., c].astype(np.float32), 5, 4e-4) for c in range(3)], -1); c = V.argmax(-1); sure = (V.max(-1) > .5) & (m > .5)
     if sure.any(): _, idx = TS.edt(~sure, return_indices=True); c = c[idx[0], idx[1]]
     o = np.stack([(c == j).astype(np.uint8) for j in range(3)], -1)
     for j in range(3):                                                        # crumbs of one class inside another
@@ -154,8 +170,14 @@ def classes(m, parts, x):
     o = cv2.GaussianBlur(o.astype(np.float32), (0, 0), .9); return o / np.maximum(o.sum(-1, keepdims=True), 1e-3)
 
 
+def crumbs(m):
+    n, l, s, _ = comps(m > .5); bad = [k for k in range(1, n) if s[k, 4] < 250]
+    if not bad: return m
+    r = cv2.dilate(np.isin(l, bad).astype(np.uint8), ELL(3)) > 0; keep = cv2.dilate(((l > 0) & ~np.isin(l, bad)).astype(np.uint8), ELL(1)) > 0; return np.where(r & ~keep, 0, m)
+
+
 def one(i):
-    cv2.setNumThreads(1); m, p, x, info = merge(i); c = classes(m, p, x); n = i if i == "still" else f"{i:04d}"
+    cv2.setNumThreads(1); m, p, x, info = merge(i); m = crumbs(m); c = classes(m, p, x); n = i if i == "still" else f"{i:04d}"
     cv2.imwrite(str(WORK / "mask" / f"{n}.png"), (m * 255 + .5).astype(np.uint8)); cv2.imwrite(str(WORK / "cls" / f"{n}.png"), (c[..., ::-1] * 255 + .5).astype(np.uint8)); return i, info
 
 

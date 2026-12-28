@@ -41,11 +41,11 @@ class Sam:
             self.text_parts = self.m.backbone.forward_text(PARTS, device="cpu"); self.text_pole = self.m.backbone.forward_text(["pole"], device="cpu"); self.text_close = self.m.backbone.forward_text(CLOSE, device="cpu")
 
     @torch.inference_mode()
-    def image(self, im):
+    def image(self, im, text=True):
         """im: uint8 HxWx3 RGB crop, squashed to the native 1008x1008"""
         h, w = im.shape[:2]; x = cv2.resize(im, (1008, 1008), interpolation=cv2.INTER_AREA if min(h, w) > 1008 else cv2.INTER_CUBIC)
         x = torch.from_numpy(x.transpose(2, 0, 1).astype(np.float32) / 127.5 - 1)[None]
-        self.bb = self.m.backbone.forward_image(x)
+        self.bb = self.m.backbone.forward_image(x) if text else self.m.backbone.vision_backbone.trunk(x)      # close-ups only need the trunk
         t = self.trunk[-1] if isinstance(self.trunk, (list, tuple)) else self.trunk; t = getattr(t, "tensors", t)
         f = [c(t) for c in self.iconvs]; self.hr = [self.dec.conv_s0(f[0]), self.dec.conv_s1(f[1])]; self.pix = f[2] + self.nomem
 
@@ -73,6 +73,7 @@ class Sam:
         p, m = self._ground(text, len(names)); out = {}
         for k, name in enumerate(names):
             keep = torch.nonzero(p[k] > max(thr, .65 * float(p[k].max()))).ravel().tolist()        # weak second answers are not joined
+            if name == "snorkel" and len(keep) > 1: keep = [min(keep, key=lambda q: (float((m[k][q] > 0).sum()) if (m[k][q] > 0).sum() > 150 else 9e9))]        # one answer is the snorkel, the other the whole head
             out[name] = (torch.stack([m[k][q].sigmoid() for q in keep]).amax(0).numpy() if keep else np.zeros((288, 288), np.float32), [round(float(p[k][q]), 2) for q in keep])
         return out
 
@@ -174,18 +175,18 @@ def coarse(S, im, i, b=None, clicks=((), ())):
 
 
 def close(S, im, cur, cb, wb, clicks=((), ())):
-    c = im[wb[1]:wb[3], wb[0]:wb[2]]; S.image(view(c)); sx, sy = (cb[2] - cb[0]) / 288, (cb[3] - cb[1]) / 288; s = wb[2] - wb[0]; g = (np.arange(288) + .5) / 288 * s
+    c = im[wb[1]:wb[3], wb[0]:wb[2]]; S.image(view(c), text=False); sx, sy = (cb[2] - cb[0]) / 288, (cb[3] - cb[1]) / 288; s = wb[2] - wb[0]; g = (np.arange(288) + .5) / 288 * s
     p = cv2.remap(cur.astype(np.float32), np.tile(((wb[0] + g - cb[0]) / sx - .5).astype(np.float32), (288, 1)), np.tile(((wb[1] + g - cb[1]) / sy - .5).astype(np.float32)[:, None], (1, 288)), cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     lab = cv2.resize(TS.lab(c), (288, 288), interpolation=cv2.INTER_AREA); N = lambda L: [((x - wb[0]) / s, (y - wb[1]) / s) for x, y in L if wb[0] < x < wb[2] and wb[1] < y < wb[3]]
     P, Q = core_points(p, 4) + N(clicks[0]), negs(lab, p > .5, 5) + N(clicks[1]); o = dict(cb=np.array(wb, np.int32), prior=u8(p))
     if P:
         z, a, _ = S.refine(logit(p), P, Q); o["m"] = u8(sig(z)); o["mi"] = a
         z, a, _ = S.refine(z, P, Q); o["m2"] = u8(sig(z)); o["m2i"] = a
-    m, sc = S.parts(S.text["person"], ["person"])["person"]; o["p0"] = u8(m); o["s0"] = np.array(sc, np.float32); return o
+    o["s0"] = np.zeros(0, np.float32); return o
 
 
 def picture(S, im, i, b=None, clicks=((), ())):
-    H, W = im.shape[:2]; o, cur, un, st = coarse(S, im, i, b, clicks); fine = cv2.dilate(np.maximum.reduce([o[f"p{PARTS.index(n)}"] for n in ("flipper", "swim fin", "snorkel mask", "snorkel", "hair", "watch", "hand")]), np.ones((9, 9), np.uint8)) > 127; w = windows((cur > .5) | un, st, o["cb"], W, H, fine); o["n"] = len(w)
+    H, W = im.shape[:2]; o, cur, un, st = coarse(S, im, i, b, clicks); fine = cv2.dilate(np.maximum.reduce([o[f"p{PARTS.index(n)}"] for n in ("flipper", "swim fin", "snorkel mask", "snorkel", "hair", "watch", "hand")]), np.ones((9, 9), np.uint8)) > 127; w = windows((cur > .5) | un, st, o["cb"], W, H, fine); o["n"] = len(w); o["v"] = 2
     for k, wb in enumerate(w):
         for a, v in close(S, im, cur, o["cb"], wb, clicks).items(): o[f"w{k}_{a}"] = v
     return o
@@ -198,10 +199,10 @@ def src(i, den=True):
 
 if __name__ == "__main__" and "parts" in sys.argv:          # re-ask only the parts of finished pictures
     torch.set_num_threads(4); torch.set_flush_denormal(True); S = Sam()
-    for i in sys.argv[4].split(","):
+    for i in ([p_.stem for p_ in sorted((WORK / "sam").glob("*.npz")) if p_.stem[:3] != "tmp" and "v" not in np.load(p_).files] if sys.argv[4] == "old" else sys.argv[4].split(",")):
         f = WORK / "sam" / f"{i}.npz"; o = {k: v for k, v in np.load(f).items() if not (k[0] in "ps" and k[1:].isdigit())}; im = load16(WORK / "still.png") if i == "still" else src(int(i)); cb = o["cb"]; S.image(view(im[cb[1]:cb[3], cb[0]:cb[2]])); pt = S.parts(S.text_parts, PARTS)
         for k, n in enumerate(PARTS): o[f"p{k}"] = u8(pt[n][0]); o[f"s{k}"] = np.array(pt[n][1], np.float32)
-        np.savez_compressed(f, **o); print(i, {n: (q[1], int((q[0] > .5).sum())) for n, q in pt.items()}, flush=True)
+        o["v"] = 2; np.savez_compressed(f, **o); print(i, {n: (q[1], int((q[0] > .5).sum())) for n, q in pt.items()}, flush=True)
     raise SystemExit
 if __name__ == "__main__":
     k, n, th = map(int, sys.argv[1:4]); torch.set_num_threads(th); cv2.setNumThreads(1); torch.set_flush_denormal(True); (WORK / "sam").mkdir(exist_ok=True); C = json.loads((WORK / "clicks.json").read_text()) if (WORK / "clicks.json").exists() else {}
