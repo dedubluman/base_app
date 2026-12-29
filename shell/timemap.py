@@ -11,6 +11,7 @@ def build():
         for _ in range(N_OUT - 1): u.append(u[-1] + 2 * float(sp(min(u[-1], F[-1]))))   # 2 source frames per output frame at 1x
         return np.array(u), sp
     s = brentq(lambda s: run(s)[0][-1] - (N_SRC - 1), .1, .6); u, sp = run(s)
+    for f in (183, 229): j = int(np.abs(u - f).argmin()); u = u + (f - u[j]) * np.exp(-((np.arange(N_OUT) - j) / 9.) ** 2)      # the two reference moments become real frames
     u[-1] = N_SRC - 1; near = np.rint(u); u = np.where(np.abs(u - near) < .12, near, u)  # snap to real frames when close
     return u, s, sp
 if __name__ == "__main__":
