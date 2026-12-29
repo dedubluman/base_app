@@ -1,5 +1,5 @@
 """re-prompt only the frames that failed the QA: fresh SAM passes on their own pixels at other close-up scales; good neighbours only tell where to click and which candidate is plausible.
-python -m shell.fix round [threads]   -> work/sam_fix/IIII.npz, work/fixed.json"""
+python -m shell.fix round [threads]   -> work/sam_fix/IIII.npz"""
 import sys
 from shell.sam import *
 from shell.masks import LG
@@ -13,8 +13,9 @@ def warp_nb(i, js):
 def tosmall(z, win):
     X0, Y0, ww, hh = [int(v) for v in win]; m = np.zeros((CH, CW), np.float32); m[Y0:Y0 + hh, X0:X0 + ww] = (cv2.resize(z, (ww, hh), interpolation=cv2.INTER_CUBIC) > 0); return cv2.resize(m, (CW // Q, CH // Q), interpolation=cv2.INTER_AREA) > .5
 if __name__ == "__main__":
-    rd = int(sys.argv[1]); torch.set_num_threads(int(sys.argv[2]) if len(sys.argv) > 2 else 4); cv2.setNumThreads(1); torch.set_flush_denormal(True); (WORK / "sam_fix").mkdir(exist_ok=True); bad = {int(k): v for k, v in json.loads((WORK / "bad.json").read_text()).items()}; qa = json.loads((WORK / "qa.json").read_text()); U = [int(k) for k in qa]; S = Sam(); done = []
+    rd = int(sys.argv[1]); torch.set_num_threads(int(sys.argv[2]) if len(sys.argv) > 2 else 4); cv2.setNumThreads(1); torch.set_flush_denormal(True); (WORK / "sam_fix").mkdir(exist_ok=True); bad = {int(k): v for k, v in json.loads((WORK / "bad.json").read_text()).items()}; qa = json.loads((WORK / "qa.json").read_text()); U = [int(k) for k in qa]; lg = WORK / f"round{rd}.json"; seen = json.loads(lg.read_text()) if lg.exists() else {}; S = Sam()
     for i in bad:
+        if str(i) in seen: continue
         js = sorted([j for j in U if j != i and abs(j - i) <= 8 and j not in bad], key=lambda j: abs(j - i))[:3] or sorted([j for j in U if j != i], key=lambda j: abs(j - i))[:3]; Ws, Wb = warp_nb(i, js); p = WORK / f"sam_fix/{i:04d}.npz"; cur = dict(np.load(p if p.exists() else WORK / f"sam/{i:04d}.npz")); ox, oy = origin(i)
         sc = lambda o: (iou(tosmall(.5 * (LG(o["shell"]) + LG(o["shell2"])), o["win"]), Ws > .5), iou(tosmall(LG(o["bowl"]), o["win"]), Wb > .5)); s0 = best = sc(cur); bo = None; big = lambda m, n: [((x * 288 + .5) / 288 * CW, (y * 288 + .5) / 288 * CH) for x, y in deep(cv2.resize(m.astype(np.uint8), (288, 288), interpolation=cv2.INTER_NEAREST) > 0, n, .8)]
         pos = [(x + ox, y + oy) for x, y in big(Ws > .7, 3)]; far = (Ws < .02) & (cv2.dilate((Ws > .3).astype(np.uint8), np.ones((31, 31), np.uint8)) > 0); neg = [(x + ox, y + oy) for x, y in big(far, 3)]
@@ -23,10 +24,16 @@ if __name__ == "__main__":
             for P in (bp[:1], bp):
                 if P:
                     for nn in ([], bn): mm, _i, _ = S.refine(None, P, nn, multi=True); C += [q8(v) for v in mm]
+            # shell candidates: box + clicks where the good neighbours expect it
+            ys, xs = np.nonzero(Ws > .5); bx = [(xs.min() * Q - X0) / ww, (ys.min() * Q - Y0) / hh, ((xs.max() + 1) * Q - X0) / ww, ((ys.max() + 1) * Q - Y0) / hh]; bx = [float(np.clip(v, 0, 1)) for v in bx]; pn = N([(x, y) for x, y in big(Ws > .8, 5)]); ng = N(big(far, 4)); SH_ = [(o["shell"], o["shell2"])]
+            for P, G_, B_ in ((pn, ng, bx), (pn, ng, None), (pn[:2], [], bx)):
+                if P or B_:
+                    mm, _i, _ = S.refine(None, P, G_, B_, multi=True)
+                    for v in mm: v2, _i, _ = S.refine(v, P, G_, B_); SH_ += [(q8(v2), q8(v2))]
+            k = int(np.argmax([sc({**o, "shell": a, "shell2": c})[0] - (.01 if n else 0) for n, (a, c) in enumerate(SH_)])); o["shell"], o["shell2"] = SH_[k]
             b = [sc({**o, "bowl": c}) for c in C]; k = int(np.argmax([v[1] for v in b])); o["bowl"] = C[k]
             if sum(b[k]) > sum(best) + .004: best, bo = b[k], o
-        if bo is None:      # shell fine, only the bowl candidate of the last pass may help
-            pass
-        else: np.savez_compressed(p, **bo); done.append(i)
-        print(i, bad[i], np.round(s0, 3), "->", np.round(best, 3), flush=True)
-    (WORK / "fixed.json").write_text(json.dumps(done)); print("fixed", len(done), "of", len(bad))
+        if bo is not None: np.savez_compressed(p, **bo)
+        print(i, bad[i], "from", js, np.round(s0, 3), "->", np.round(best, 3), flush=True)
+        seen[str(i)] = bo is not None; lg.write_text(json.dumps(seen))
+    print("round", rd, "improved", sum(seen.values()), "of", len(seen))

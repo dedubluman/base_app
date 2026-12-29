@@ -1,4 +1,4 @@
-"""5. stabilised camera: mask centroid (low-passed) + tracked motion (high-passed) -> camera.plan; roll jitter only. work/cam.npz: per frame inverse 2x3 (output px -> source px)"""
+"""5. stabilised camera: mask centroid (low-passed) + sub-pixel motion tracked on the shell (high-passed; the bed track differs by parallax) -> camera.plan; roll jitter from the static scene. work/cam.npz: per frame inverse 2x3 (output px -> source px)"""
 from shell.base import *
 from shell import camera as K
 from scipy.ndimage import gaussian_filter1d as G, minimum_filter1d as MN
@@ -7,10 +7,14 @@ def build(cen=None):
     """cen: {frame: (cx, cy)} centroid of the whole-shell mask in source px"""
     n = 495; m = np.load(WORK / "motion.npy"); I = np.cumsum(np.r_[[[0, 0]], m[:, :2]], 0)
     if cen is None: c0 = track()[:, :2]
-    else: k = np.array(sorted(cen)); v = np.array([cen[i] for i in k]); e = v - I[k]; c0 = I + np.stack([np.interp(np.arange(n), k, e[:, j]) for j in (0, 1)], 1)
+    else:
+        k = np.array(sorted(cen)); t = np.load(WORK / "shelltrack.npz"); assert (t["U"] == k).all(); J = np.cumsum(np.r_[[[0, 0]], t["R"][:, :2]], 0); D = J - I[k]; I = I + np.stack([np.interp(np.arange(n), k, D[:, j]) for j in (0, 1)], 1); v = np.array([cen[i] for i in k]); e = v - I[k]; from scipy.ndimage import median_filter as MF; e = MF(e, (7, 1), mode="nearest"); c0 = I + np.stack([np.interp(np.arange(n), k, e[:, j]) for j in (0, 1)], 1)
     c = I + G(c0 - I, SIG, axis=0, mode="nearest"); x0, y0, w, h = K.plan(c[:, 0], c[:, 1]); r = np.r_[0, np.cumsum(m[:, 2])]; th = np.clip(r - G(r, 9, mode="nearest"), -1.5, 1.5)      # image content turned by +th too far -> sample along +th
     def mat(i, t):
         s = w[i] / OW; a = np.radians(t); R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) * s; p = np.array([c[i, 0], c[i, 1]]); u0 = (p - [x0[i], y0[i]]) / s; return np.c_[R, p - R @ u0]
+    if cen is not None:         # the stored window starts a little too low around frame 333: slide the camera down smoothly, the shell moves towards 50 %
+        from scipy.ndimage import maximum_filter1d as MX
+        need = np.array([max(0., origin(i)[1] + 3 - (mat(i, th[i]) @ np.array([[0, 0, 1], [OW, 0, 1]]).T)[1].min()) if i in set(k.tolist()) else 0. for i in range(n)]); y0 = np.minimum(y0 + G(MX(need, 31), 5, truncate=3), H - h)
     lim = np.ones(n)
     for i in range(n):
         for f in np.linspace(1, 0, 41):
@@ -22,8 +26,6 @@ def warp(img, M, o, interp=cv2.INTER_LANCZOS4):
     """img: crop with origin o; M maps output edge-coordinates to source edge-coordinates"""
     A = M.copy(); A[:, 2] += A[:, :2] @ [.5, .5] - .5 - np.array(o); return cv2.warpAffine(img, A, (OW, OH), flags=interp | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
 if __name__ == "__main__":
-    M, c, th = build(); s = M[:, 0, 0]; U = used(); bad = []
-    for i in U:
-        o = np.array(origin(i)); q = M[i] @ np.array([[0, 0, 1], [OW, 0, 1], [0, OH, 1], [OW, OH, 1]]).T - o[:, None]
-        if (q < -.5).any() or (q[0] > CW + .5).any() or (q[1] > CH + .5).any(): bad.append((i, q.min(1).round(), q.max(1).round()))
-    print("frames whose crop leaves the stored window", bad[:8], len(bad)); print("roll corr max", np.abs(th).max()); v = np.array([(np.linalg.inv(np.r_[M[i], [[0, 0, 1]]]) @ [*c[i], 1])[:2] for i in range(495)]); print("shell in output x", v[:, 0].min().round(1), v[:, 0].max().round(1), "y%", (v[::30, 1] / 19.2).round(1))
+    import json; q = json.loads((WORK / "qa.json").read_text()); cen = {int(k): tuple(v["c"]) for k, v in q.items()}; M, c, th = build(cen); np.savez(WORK / "cam.npz", M=M, c=c); U = sorted(cen); t = np.load(WORK / "shelltrack.npz")["R"]; inv = lambda i, p: (np.linalg.inv(np.r_[M[i], [[0, 0, 1]]]) @ [*p, 1])[:2]
+    v = np.array([inv(i, cen[i]) for i in U]); T_ = np.array(cen[U[0]]) + np.cumsum(np.r_[[[0, 0]], t[:, :2]], 0); w = np.array([inv(i, p) for i, p in zip(U, T_)]); d = np.diff(w - np.array([inv(i, c[i]) for i in U]), axis=0); print("mask centroid in output x", np.percentile(v[:, 0], [0, 5, 95, 100]).round(1), "| shell-track step against the camera, px: p95", np.percentile(np.hypot(*d.T), 95).round(2), "max", np.hypot(*d.T).max().round(2), "| roll max", np.abs(th).max().round(2)); print("frame of max", U[int(np.hypot(*d.T).argmax())], "y% ", (v[::28, 1] / 19.2).round(1))
+    bad = [i for i in U for q_ in [M[i] @ np.array([[0, 0, 1], [OW, 0, 1], [0, OH, 1], [OW, OH, 1]]).T - np.array(origin(i))[:, None]] if q_.min() < -.5 or q_[0].max() > CW + .5 or q_[1].max() > CH + .5]; print("crop leaves the stored window:", bad); vy = v[:, 1]; print("vertical path: largest second difference px", np.abs(np.diff(vy, 2)[150:360]).max().round(2))
