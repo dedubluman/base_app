@@ -3,7 +3,7 @@ import subprocess
 from multiprocessing import Pool
 from shell.base import *
 from shell.timemap import build as tm
-DST = REPO / "output/shell_graded_9x16.mp4"; SIG, THR, GRAIN = .9, .002, .7; A_SHELL, A_ROCK, A_BED = .45, .35, .15
+DST = REPO / "output/shell_graded_9x16.mp4"; SIG, THR, GRAIN = .9, .002, .7; A_SHELL, A_ROCK, A_BED = .45, .28, .15
 ss = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
 def picture(j, u):
     i = int(np.floor(u)); t = u - i; r = lambda k: np.load(WORK / f"grdw/{k:04d}.npy").astype(np.float32) / 255; w = r(i) if t == 0 else (1 - t) * r(i) + t * r(i + 1)      # only steers sharpening strength
