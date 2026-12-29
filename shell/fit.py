@@ -26,7 +26,7 @@ if __name__ == "__main__":
     P, D = pairs(); m = {k: GR.fit(P[k], GR.SPEC[k], bias=dict(bed=2.5).get(k, 1.)) for k in ZN}; [m.__setitem__(k, GR.spread(P[k], m[k], GR.SPEC[k], v)) for k, v in dict(crust=.6, rim=.4, aper=.3).items()]; np.savez(WORK / "cam.npz", M=CM.build()[0]) if not (WORK / "cam.npz").exists() else None
     MC = np.load(WORK / "cam.npz")["M"]; X = {a: warped(AB[a], MC[AB[a]]) for a in AB}; g = dict(bed=[1., 1., 1.], rock=[1., 1., 1.], shell=[1., 1., 1.], haze=.05)
     for it in range(7):
-        im = {a: GR.render(*X[a], m, g, np.hypot(*MC[AB[a]][:, 0])) for a in AB}; r = SC.compare(im, True, it in (0, 6))
+        im = {a: GR.render(X[a][0], X[a][1], m, g, np.hypot(*MC[AB[a]][:, 0]), X[a][2]) for a in AB}; r = SC.compare(im, True, it in (0, 6))
         if it < 6:
             for n in ("bed", "rock", "shell"): g[n] = [float(np.clip(v * (np.prod([r[a]["band_" + n][k] for a in AB]) ** -.5) ** 1.3, .8, 2.)) for k, v in enumerate(g[n])]
     print({k: np.round(v, 2).tolist() for k, v in g.items()}); GR.save(m, g)
