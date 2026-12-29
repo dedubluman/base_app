@@ -3,6 +3,13 @@ from shell.base import *
 from shell import camera as K
 from scipy.ndimage import gaussian_filter1d as G, minimum_filter1d as MN
 
+ALLOW, WJ, WP = 40., 40., 2.
+def smooth_curve(lo, hi):
+    """smoothest cubic spline p(t) with lo <= p <= hi, drawn to 50 %, at rest at both ends (exact QP)"""
+    import clarabel, scipy.sparse as sp; from scipy.interpolate import BSpline
+    N, dt = len(lo), 6.; m = int(np.ceil((N - 1) / dt)) + 3; t = (np.arange(m + 4) - 3) * dt; B = np.stack([BSpline(t, np.eye(m)[r], 3, extrapolate=True)(np.arange(N, dtype=float)) for r in range(m)], 1); E = np.eye(m)
+    A = np.vstack([np.diff(E, 3, axis=0) * WJ, np.diff(E, 2, axis=0) * WJ / 10, E * WP, np.diff(E, axis=0)[[0, 1, 2, -3, -2, -1]] * 30]); b = np.r_[np.zeros(2 * m - 5), np.full(m, .5 * WP), np.zeros(6)]; st = clarabel.DefaultSettings(); st.verbose = False
+    r = clarabel.DefaultSolver(sp.csc_matrix(np.triu(A.T @ A)), -A.T @ b, sp.csc_matrix(np.vstack([B, -B])), np.r_[hi, -lo], [clarabel.NonnegativeConeT(2 * N)], st).solve(); assert str(r.status) == "Solved", r.status; return B @ np.array(r.x)
 def build(cen=None):
     """cen: {frame: (cx, cy)} centroid of the whole-shell mask in source px"""
     n = 495; m = np.load(WORK / "motion.npy"); I = np.cumsum(np.r_[[[0, 0]], m[:, :2]], 0)
@@ -14,12 +21,14 @@ def build(cen=None):
     c = I + np.stack([at(G(np.interp(u, np.arange(n), (c0 - I)[:, q]), 8., mode="nearest")) for q in (0, 1)], 1)
     x0, _, w, h = K.plan(c[:, 0], c[:, 1]); r = np.r_[0, np.cumsum(m[:, 2])]; th = np.clip(r - G(r, 9, mode="nearest"), -1.5, 1.5)      # image content turned by +th too far -> sample along +th
     # height of the shell in the picture: 50 %, lower only where the source ends. camera.plan slides in source time, which the speed ramp turns into drops; here: the smoothest curve in OUTPUT time inside the limits
-    lo = 1 - (H - c[:, 1]) / h; oy = np.array([origin(i)[1] + 22. for i in range(n)]); hi = (c[:, 1] - oy) / h; f, g = np.floor(u).astype(int), np.ceil(u).astype(int); lo_, hi_ = np.maximum(lo[f], lo[g]), np.minimum(hi[f], hi[g]); lo_ = np.maximum(lo_, .05); hi_ = np.maximum(np.minimum(hi_, .95), lo_ + 1e-4)
-    import scipy.sparse as sp; from scipy.optimize import lsq_linear
-    N = len(u); D = sp.diags([1., -3., 3., -1.], [0, 1, 2, 3], shape=(N - 3, N)) * 4000.; D2 = sp.diags([1., -2., 1.], [0, 1, 2], shape=(N - 2, N)) * 150.; q = lsq_linear(sp.vstack([D, D2, sp.eye(N) * .22]).toarray(), np.r_[np.zeros(2 * N - 5), np.full(N, .11)], (lo_, hi_), method="bvls", lsq_solver="exact", max_iter=2000); py = at(q.x); y0 = np.clip(c[:, 1] - py * h, 0, H - h)
+    I_ = lambda v: np.interp(u, np.arange(n), v); lo = I_(1 - (H - c[:, 1]) / h); oy = np.array([origin(i)[1] + 22. for i in range(n)]); hi = I_((c[:, 1] - oy) / h)
+    if cen is not None:      # the shell's lowest point stays inside the picture; where the source itself cuts it, the picture ends (almost) with the source. ALLOW: px of tip that may leave right next to those frames,
+        # where the corridor closes: 0 px costs 5 px of bobbing, 40 px about 1
+        tip = np.array([(np.nonzero((np.load(WORK / f"zone/{i:04d}.npz")["S"] > 100).any(1))[0].max() + 1) * 4. + origin(i)[1] for i in k]); ct = I_(np.interp(np.arange(n), k, (tip >= H - 6).astype(float))); tp = np.interp(np.arange(n), k, tip); hi = np.minimum(hi, np.where(ct > .01, lo + .05, I_(1 - (tp - c[:, 1]) / h) + (ALLOW - np.minimum(24, .1 * I_((H - tp).clip(0)))) / OH))
+    lo = np.maximum(lo, .05); hi = np.maximum(np.minimum(hi, .95), lo + 1e-5); q = smooth_curve(lo, hi); py = at(q); y0 = np.clip(c[:, 1] - py * h, 0, H - h)
     def mat(i, t):
         s = w[i] / OW; a = np.radians(t); R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) * s; p = np.array([c[i, 0], c[i, 1]]); u0 = (p - [x0[i], y0[i]]) / s; return np.c_[R, p - R @ u0]
-    build.info = dict(lo=lo_, hi=hi_, p=q.x)
+    build.info = dict(lo=lo, hi=hi, p=q)
     lim = np.ones(n)
     for i in range(n):
         for f in np.linspace(1, 0, 41):
