@@ -27,12 +27,17 @@ def unleak(c, d, r2, rmax=13, sg=11.):
 def layers(raw, W, models, gains, s, kb, p):
     """raw rgb, W = {zone: weight}, s = source px per output px, kb = (smear, blur px of the bowl border), p = entry of plan2: off = outline shift outwards, inside / far = strength of the far-shell mix inside / at the outline (mix = its share of rock look inside, lift = L added to the crust there), sharp = 0..1 -> shell_px, scene_px, hard mask, rock share, info"""
     off, inner, band, sharp, MX = p["off"], p["inside"], p["far"], p["sharp"], p.get("mix", .35); K, Rb = kb; S = np.clip(1 - W["bed"] - W["rock"], 0, 1); d0 = blur(sdf(S > .5).astype(np.float32), .8); m = d0 > -off; ys, xs = np.nonzero(m); pd = 48; q = np.s_[max(ys.min() - pd, 0):ys.max() + pd, max(xs.min() - pd, 0):xs.max() + pd]; d = sdf(m).astype(np.float32); dq = d[q]
-    # rock share of the scene, continued under the shell
-    r = W["rock"] / np.maximum(W["rock"] + W["bed"], 1e-3); ok = (d < -2).astype(np.float32); r2 = r.copy(); r2[q] = np.where(dq < -2, r[q], blur(r[q] * ok[q], 5.) / np.maximum(blur(ok[q], 5.), 1e-4)); fillw = blur(ok[q], 5.) < 1e-3
-    if fillw.any(): v = cv2.resize(blur(cv2.resize(r[q] * ok[q], None, fx=.125, fy=.125, interpolation=cv2.INTER_AREA), 9.) / np.maximum(blur(cv2.resize(ok[q], None, fx=.125, fy=.125, interpolation=cv2.INTER_AREA), 9.), 1e-4), (dq.shape[1], dq.shape[0])); r2[q] = np.where(fillw, v, r2[q])
-    r2 = np.clip(r2, 0, 1)
+    # rock share of the scene, continued under the shell. rf: what lies there (the shadow between shell and stone is stone), r2: share of the rock look
+    r = (W["rock"] / np.maximum(W["rock"] + W["bed"], 1e-3)).astype(np.float32); st, ow = p.get("strip", 0.), p.get("own", 1.); rf = rl = r
+    if st > 0 or ow < 1:      # contact shadow around the shell: the rock mask of a frame ends at it (then it takes the bed look, darker and cooler, as in the reference) or runs on to the shell; which one flips from frame to frame, so its strength follows the plan instead
+        a = np.s_[max(ys.min() - 90, 0):ys.max() + 90, max(xs.min() - 90, 0):xs.max() + 90]; b_ = ((r[a] > .5) | m[a])[::2, ::2].astype(np.uint8); b_ = cv2.copyMakeBorder(b_, 32, 32, 32, 32, cv2.BORDER_REPLICATE); b_ = cv2.morphologyEx(b_, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31)))[32:-32, 32:-32]; g_ = (cv2.resize(b_, (r[a].shape[1], r[a].shape[0]), interpolation=cv2.INTER_NEAREST) > 0) & (d[a] > -40); rf = r.copy(); rf[a] = np.maximum(r[a], blur(g_.astype(np.float32), 1.5) * (d[a] > -42)); rl = ow * r + (1 - ow) * rf * (1 - st * .92 * ss(22., 3., -d) * (d <= 0))
+    def under(r):
+        ok = (d < -2).astype(np.float32); r2 = r.copy(); r2[q] = np.where(dq < -2, r[q], blur(r[q] * ok[q], 5.) / np.maximum(blur(ok[q], 5.), 1e-4)); fillw = blur(ok[q], 5.) < 1e-3
+        if fillw.any(): v = cv2.resize(blur(cv2.resize(r[q] * ok[q], None, fx=.125, fy=.125, interpolation=cv2.INTER_AREA), 9.) / np.maximum(blur(cv2.resize(ok[q], None, fx=.125, fy=.125, interpolation=cv2.INTER_AREA), 9.), 1e-4), (dq.shape[1], dq.shape[0])); r2[q] = np.where(fillw, v, r2[q])
+        return np.clip(r2, 0, 1)
+    r2 = under(rl); rf = r2 if rf is rl else under(rf)
     # scene layer (motion blur carries the light of the far shell further out)
-    bg = raw.copy(); bg[q] = unleak(raw[q], dq, blur(r2[q], 1.5), rmax=int(round(13 + 9 * K * band))); Ab = lab(bg); sc = r2[..., None] * apply(Ab, models["rock"], "scene") + (1 - r2[..., None]) * apply(Ab, models["bed"], "scene"); g = {k: ([1 + (v[0] - 1) * sharp, 1 + (v[1] - 1) * sharp, v[2]] if k != "haze" else v) for k, v in gains.items()}
+    bg = raw.copy(); bg[q] = unleak(raw[q], dq, blur(rf[q], 1.5), rmax=int(round(13 + 9 * K * band))); Ab = lab(bg); sc = r2[..., None] * apply(Ab, models["rock"], "scene") + (1 - r2[..., None]) * apply(Ab, models["bed"], "scene"); g = {k: ([1 + (v[0] - 1) * sharp, 1 + (v[1] - 1) * sharp, v[2]] if k != "haze" else v) for k, v in gains.items()}
     sc[..., 0] = detail2(sc[..., 0], dict(bed=1 - r2, rock=r2), raw, g, s, d)
     # shell layer: zone weights continued outside; the bowl keeps a few px away from the outline, that lip is rim
     A = lab(raw[q]); Z = {k: W[k][q] / np.maximum(S[q], 1e-3) for k in SHN}; hard = (S[q] > .5) & (d0[q] > .5); hf = hard.astype(np.float32); n1, n2 = blur(hf, 2.5), blur(hf, 9.); Z = {k: np.where(hard, v, np.where(n1 > .02, blur(v * hf, 2.5) / np.maximum(n1, 1e-4), blur(v * hf, 9.) / np.maximum(n2, 1e-4))).astype(np.float32) for k, v in Z.items()}
@@ -51,7 +56,7 @@ def layers(raw, W, models, gains, s, kb, p):
         e = ss(14., 0., dq) * (.35 + .65 * ss(1., 9., dbw)); mix = np.clip(MX * inner + (max(.80, MX) * band - MX * inner) * e, 0, 1).astype(np.float32); wz = np.clip(Z["crust"] + Z["rim"], 0, 1) * (dq > -3); up_ = p.get("lift", 0.) * inner * (1 - ss(14., 0., dq))
         for k in ("crust", "rim"):
             g_ = G_[k]; low = blur(g_[..., 0] * wz, 9.) / np.maximum(blur(wz, 9.), 1e-3); low = np.where(blur(wz, 9.) > .02, low, g_[..., 0]); L_ = low + (Lr - low) * mix + (g_[..., 0] - low) * (1 - .35 * mix) + up_; G_[k] = np.concatenate([L_[..., None], g_[..., 1:] + (rk[..., 1:] - g_[..., 1:]) * mix[..., None]], -1).astype(np.float32)
-    o = sum(Z[k][..., None] * G_[k] for k in SHN).astype(np.float32); o[..., 0] = detail2(o[..., 0], dict(shell=np.ones_like(dq)), raws, g, s, dq); sh = sc.copy(); sh[q] = o; info = dict(rho=p["rho"], Z=Z, q=q, d=d); return K_rgb(sh), K_rgb(sc), m.astype(np.uint8), r2, info
+    o = sum(Z[k][..., None] * G_[k] for k in SHN).astype(np.float32); o[..., 0] = detail2(o[..., 0], dict(shell=np.ones_like(dq)), raws, g, s, dq); sh = sc.copy(); sh[q] = o; info = dict(rho=p["rho"], Z=Z, q=q, d=d, rf=rf); return K_rgb(sh), K_rgb(sc), m.astype(np.uint8), r2, info
 K_rgb = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_LAB2RGB), 0, 1)
 def detail2(L, W, raw, gains, s, d):
     """grade.detail on one layer; same strengths, same distance to the outline as in v1"""
@@ -68,4 +73,4 @@ def join(shell_px, scene_px, m, r2, rho):
     out[q] = y; return np.clip(out, 0, 1).astype(np.float32)
 def render(raw, W, models, gains, s, kb, p):
     """-> graded picture, hard shell mask, rock share, info"""
-    a, b, m, r2, info = layers(raw, W, models, gains, s, kb, p); return join(a, b, m, r2, info["rho"]), m, r2, info
+    a, b, m, r2, info = layers(raw, W, models, gains, s, kb, p); return join(a, b, m, info["rf"], info["rho"]), m, r2, info
