@@ -7,7 +7,7 @@ SC = Path(os.environ.get("SHELL_WORK", "/tmp/claude-0/s/103937854484/scratchpad"
 WORK = SC / "work"; WORK.mkdir(exist_ok=True); SRC = SC / "dl/src.mov"; UP = Path("/root/.claude/uploads/d664e05d-f261-522b-a442-9f0494670647")
 RAW_FILES = {"A": UP / "31edbc9b-image.jpg", "B": UP / "9b04f92d-image.jpg"}; REF_FILES = {"A": UP / "ba1f7bec-image.jpg", "B": UP / "c45fabf2-image.jpg"}
 AB = {"A": 183, "B": 229}; W, H = 3840, 3360; CW, CH = 1792, 2720; PRE = 38         # PRE: undisplayed frames before proxy frame 0 in the file
-OW, OH = 1080, 1920; FPS = 60000 / 1001
+OW, OH = 1080, 1920; FPS = 60000 / 1001; TAG = os.environ.get("SHELL_TAG", "2")      # data of version 2: grd2, grdw2, syn2; SHELL_TAG= rebuilds version 1
 def read(i0, n, w=W, h=H, fmt="rgb48le", vf=""):
     """yield n frames from proxy frame i0; full-range BT.709 matrix -> full-range R'G'B'"""
     dt = np.uint16 if "48" in fmt else np.uint8; nb = w * h * 3 * dt().nbytes

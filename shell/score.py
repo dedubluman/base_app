@@ -4,8 +4,8 @@ from shell.fit import full_weights, er
 from shell import cam as CM
 from skimage.color import rgb2lab, deltaE_ciede2000 as dE
 FW = {}
-def compare(im, bands=False, verbose=True):
-    out = {}; M = np.load(WORK / "cam.npz")["M"]
+def compare(im, bands=False, verbose=True, cam="cam.npz"):
+    out = {}; M = np.load(WORK / cam)["M"]
     for a, y in im.items():
         if a not in FW: FW[a] = full_weights(a)
         raw, ref, S, R, Z = FW[a]; h, w = S.shape; T = np.load(WORK / f"pair_{a}.npz")["M"]; Ti = np.linalg.inv(np.r_[T, [[0, 0, 1]]]); Mc = M[AB[a]].copy(); Mc[:, 2] += Mc[:, :2] @ [.5, .5] - .5; Q = np.linalg.inv(np.r_[Mc, [[0, 0, 1]]]) @ Ti      # ref px -> output px
