@@ -4,7 +4,8 @@ import sys, json, time
 from multiprocessing import Pool
 from shell.lock import *
 from shell import lockcheck as LC, cam2 as C2, preview as PV
-gaussian_filter1d_ = lambda v: G(v, 4., axis=0, mode="nearest"); u = tm()[0]; IDX = {i: k for k, i in enumerate(U)}
+gaussian_filter1d_ = lambda v: G(v, 4., axis=0, mode="nearest"); LL = np.load(WORK / "stab_G.npy", mmap_mode="r") if (WORK / "stab_G.npy").exists() else LL      # the graded pictures of version 1: what a tracker sees in the end
+u = tm()[0]; IDX = {i: k for k, i in enumerate(U)}
 def setup(M2, plan):
     global REL, PP, SS; REL = {i: PV.rel(M2, i) for i in U}; PP = np.c_[np.interp(np.arange(450.), J, plan["Dx"]), np.interp(np.arange(450.), J, plan["Dy"])]; SS = np.interp(np.arange(450.), J, np.load(WORK / "lock.npz")["sz"])
 def pic(j, r=0., mask=False, src=None):
@@ -34,4 +35,5 @@ if __name__ == "__main__":
         p = path(R, pr, np.where(pr[:, 1] - pr[:, 0] == 1, 1., .35)); full = p + np.c_[PP, np.zeros(450)]; dev = full - gaussian_filter1d_(full); a1 = R[:449]; st = a1[:, :3] + np.diff(np.c_[PP, np.zeros(450)], axis=0); sd = st - G(st, 4., axis=0, mode="nearest"); h, s = np.hypot(dev[:, 0], dev[:, 1]), np.hypot(sd[:, 0], sd[:, 1]); run = lambda q: [(int(v[0]), int(v[-1])) for v in np.split(np.flatnonzero(q), np.flatnonzero(np.diff(np.flatnonzero(q)) > 3) + 1)] if q.any() else []
         print(f"round {it} {time.time() - t0:.0f}s | step off its course max {s.max():.2f} at {int(s.argmax())} p95 {np.percentile(s, 95):.2f} > 1.5: {run(s > 1.5)} | path off sigma 4 max {h.max():.2f} at {int(h.argmax())} p95 {np.percentile(h, 95):.2f} | roll {np.abs(dev[:, 2]).max():.2f} at {int(np.abs(dev[:, 2]).argmax())} p95 {np.percentile(np.abs(dev[:, 2]), 95):.2f} | crop outside: {len(bad)}", flush=True)
         if it == n_: break
-        plan = np.c_[PP, np.zeros(450)]; pdv = plan - gaussian_filter1d_(plan); d_ = np.load(f); t = d_["t"]; c = dev - pdv; c[:, 2] = dev[:, 2]; D_ = np.concatenate([d_["D"] if "D" in d_ else np.zeros((0, 450, 3)), (c * [1, 1, -1] - t)[None]]); np.savez(f, t=-np.median(D_, 0) if len(D_) > 2 else -D_.mean(0), D=D_)      # every round measures the camera without correction once more; the median of all rounds is used
+        plan = np.c_[np.interp(np.arange(450.), J, I["Px"]), np.interp(np.arange(450.), J, I["Py"]), np.zeros(450)]      # the course as planned, without the correction
+        pdv = plan - gaussian_filter1d_(plan); d_ = np.load(f); t = d_["t"]; c = dev - pdv; c[:, 2] = dev[:, 2]; D_ = np.concatenate([d_["D"] if "D" in d_ else np.zeros((0, 450, 3)), (c * [1, 1, -1] - t)[None]]); np.savez(f, t=-np.median(D_, 0) if len(D_) > 2 else -D_.mean(0), D=D_)      # every round measures the camera without correction once more; the median of all rounds is used
