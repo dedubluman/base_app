@@ -4,7 +4,9 @@ import sys, json, time
 from multiprocessing import Pool
 from shell.lock import *
 from shell import lockcheck as LC, cam2 as C2, preview as PV
-gaussian_filter1d_ = lambda v: G(v, 4., axis=0, mode="nearest"); LL = np.load(WORK / "stab_G.npy", mmap_mode="r") if (WORK / "stab_G.npy").exists() else LL      # the graded pictures of version 1: what a tracker sees in the end
+gaussian_filter1d_ = lambda v: G(v, 4., axis=0, mode="nearest"); 
+if (WORK / "stab_G2.json").exists():      # the graded frames of version 2 (stabg.py) once they exist: what a tracker sees in the end. The look of version 1 carries its mask errors into the camera
+    LL, LC.GS = [np.load(WORK / f"stab_{n}2.npy", mmap_mode="r") for n in "GS"]; PV.M1 = np.load(WORK / json.loads((WORK / "stab_G2.json").read_text())["cam"])["M"]
 u = tm()[0]; IDX = {i: k for k, i in enumerate(U)}
 def setup(M2, plan):
     global REL, PP, SS; REL = {i: PV.rel(M2, i) for i in U}; PP = np.c_[np.interp(np.arange(450.), J, plan["Dx"]), np.interp(np.arange(450.), J, plan["Dy"])]; SS = np.interp(np.arange(450.), J, np.load(WORK / "lock.npz")["sz"])
@@ -27,12 +29,13 @@ def path(R, pr, wd, it=25):
 if __name__ == "__main__":
     n_ = int(sys.argv[1]) if len(sys.argv) > 1 else 1; f = WORK / "trim.npz"
     if "reset" in sys.argv or not f.exists(): np.savez(f, t=np.zeros((450, 3)))
+    if "again" in sys.argv: np.savez(f, t=np.load(f)["t"])      # keep the correction, forget the measurements behind it
     for it in range(n_ + 1):
         M, I, bad = C2.build(it == 0); np.savez(WORK / "cam2.npz", M=M); (WORK / "plan2.json").write_text(json.dumps({k: np.asarray(v).round(4).tolist() for k, v in I.items()}))
         if it == n_ and "last" not in sys.argv: break
-        t0 = time.time(); setup(M, I); wide = it == 0 and "narrow" not in sys.argv; pr = np.array([(j, j + d) for d in (1, 2) for j in range(450 - d) if d == 1 or j < 90])
+        t0 = time.time(); setup(M, I); wide = it == 0 and "narrow" not in sys.argv; pr = np.array([(j, j + d) for d in (1, 2, 3) for j in range(450 - d) if d == 1 or j < 90])
         with Pool(int(os.environ.get("PROCS", 4))) as Q: R = np.array(Q.map(pair, [(int(a), int(b - a), (2 if wide else 1) if a < 90 else 0) for a, b in pr], chunksize=8))
-        p = path(R, pr, np.where(pr[:, 1] - pr[:, 0] == 1, 1., .35)); full = p + np.c_[PP, np.zeros(450)]; dev = full - gaussian_filter1d_(full); a1 = R[:449]; st = a1[:, :3] + np.diff(np.c_[PP, np.zeros(450)], axis=0); sd = st - G(st, 4., axis=0, mode="nearest"); h, s = np.hypot(dev[:, 0], dev[:, 1]), np.hypot(sd[:, 0], sd[:, 1]); run = lambda q: [(int(v[0]), int(v[-1])) for v in np.split(np.flatnonzero(q), np.flatnonzero(np.diff(np.flatnonzero(q)) > 3) + 1)] if q.any() else []
+        p = path(R, pr, np.array([0, 1., .6, .4])[pr[:, 1] - pr[:, 0]]); full = p + np.c_[PP, np.zeros(450)]; dev = full - gaussian_filter1d_(full); a1 = R[:449]; st = a1[:, :3] + np.diff(np.c_[PP, np.zeros(450)], axis=0); sd = st - G(st, 4., axis=0, mode="nearest"); h, s = np.hypot(dev[:, 0], dev[:, 1]), np.hypot(sd[:, 0], sd[:, 1]); run = lambda q: [(int(v[0]), int(v[-1])) for v in np.split(np.flatnonzero(q), np.flatnonzero(np.diff(np.flatnonzero(q)) > 3) + 1)] if q.any() else []
         print(f"round {it} {time.time() - t0:.0f}s | step off its course max {s.max():.2f} at {int(s.argmax())} p95 {np.percentile(s, 95):.2f} > 1.5: {run(s > 1.5)} | path off sigma 4 max {h.max():.2f} at {int(h.argmax())} p95 {np.percentile(h, 95):.2f} | roll {np.abs(dev[:, 2]).max():.2f} at {int(np.abs(dev[:, 2]).argmax())} p95 {np.percentile(np.abs(dev[:, 2]), 95):.2f} | crop outside: {len(bad)}", flush=True)
         if it == n_: break
         plan = np.c_[np.interp(np.arange(450.), J, I["Px"]), np.interp(np.arange(450.), J, I["Py"]), np.zeros(450)]      # the course as planned, without the correction

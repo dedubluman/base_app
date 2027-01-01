@@ -39,6 +39,7 @@ def layers(raw, W, models, gains, s, kb, p):
     # scene layer (motion blur carries the light of the far shell further out)
     bg = raw.copy(); bg[q] = unleak(raw[q], dq, blur(rf[q], 1.5), rmax=int(round(13 + 9 * K * band))); Ab = lab(bg); sc = r2[..., None] * apply(Ab, models["rock"], "scene") + (1 - r2[..., None]) * apply(Ab, models["bed"], "scene"); g = {k: ([1 + (v[0] - 1) * sharp, 1 + (v[1] - 1) * sharp, v[2]] if k != "haze" else v) for k, v in gains.items()}
     sc[..., 0] = detail2(sc[..., 0], dict(bed=1 - r2, rock=r2), raw, g, s, d)
+    if p.get("dim", 0.) > .02: dm = p["dim"] * ss(10., 4., -dq) * (dq <= 0) * ss(0., 30., sc[q][..., 0]); sc[q] = np.concatenate([(sc[q][..., 0] - dm)[..., None], sc[q][..., 1:]], -1)      # contact shadow (plan2: dim)
     # shell layer: zone weights continued outside; the bowl keeps a few px away from the outline, that lip is rim
     A = lab(raw[q]); Z = {k: W[k][q] / np.maximum(S[q], 1e-3) for k in SHN}; hard = (S[q] > .5) & (d0[q] > .5); hf = hard.astype(np.float32); n1, n2 = blur(hf, 2.5), blur(hf, 9.); Z = {k: np.where(hard, v, np.where(n1 > .02, blur(v * hf, 2.5) / np.maximum(n1, 1e-4), blur(v * hf, 9.) / np.maximum(n2, 1e-4))).astype(np.float32) for k, v in Z.items()}
     lb = p.get("lip", ss(0., .25, band)); w0, w1 = 1.2 + 1.3 * lb, 3.2 + 3.3 * lb; keep = ss(w0, w1, dq); lip = Z["bowl"] * (1 - keep); Z["bowl"] = Z["bowl"] * keep; Z["rim"] = Z["rim"] + lip; t = sum(Z.values()) + 1e-5; Z = {k: v / t for k, v in Z.items()}

@@ -5,7 +5,7 @@ from scipy.ndimage import gaussian_filter1d as G, median_filter as MF
 from shell.base import *
 from shell.timemap import build as tm
 from shell import camera as K
-DEV, ROLL_S, ROLL_MAX = float(os.environ.get("DEV", 1.2)), 11., 6.; WH = float(os.environ.get("WH", 10))
+DEV, ROLL_S, ROLL_MAX = float(os.environ.get("DEV", 1.1)), 11., 6.; WH = float(os.environ.get("WH", 10))
 u = tm()[0]; N = 450
 def on(J, v): return np.interp(np.arange(float(N)), J, v)
 def gm(sg): return np.stack([G(np.eye(N)[i], sg, mode="nearest") for i in range(N)], 1)
